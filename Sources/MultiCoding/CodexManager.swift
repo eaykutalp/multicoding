@@ -64,6 +64,47 @@ final class CodexManager: ObservableObject {
     private var quotaBucket: [String: Any] = [:]
     private var refreshingUsage = false
     private var retiring: [UUID: Task<Void, Error>] = [:]
+    private var draining: [String: (UUID, Task<Void, Error>)] = [:]
+
+    private var observers: [UUID: Conversation] = [:]
+    var onPrompt: ((UUID, String) -> Void)?
+
+    func observe(_ feed: Conversation, tab: UUID) { observers[tab] = feed }
+    func detachFeed(_ feed: Conversation, tab: UUID) {
+        if observers[tab] === feed { observers[tab] = nil }
+    }
+
+    func history(_ feed: Conversation, tab: UUID, expected: String) async {
+        guard !feed.loading, let connection = connections[tab], threads[tab] == expected else { return }
+        feed.loading = true
+        defer { feed.loading = false }
+        do {
+            var params: [String: Any] = ["threadId": expected, "limit": 50, "sortDirection": "desc"]
+            if let cursor = feed.cursor { params["cursor"] = cursor }
+            let page = try await connection.request("thread/items/list", params: params)
+            guard connections[tab] === connection, threads[tab] == expected, observers[tab] === feed else { return }
+            let data = page["data"] as? [[String: Any]] ?? []
+            let items = data.compactMap { ($0["item"] as? [String: Any]).flatMap(ChatEntry.codex) }
+            feed.prepend(Array(items.reversed()))
+            feed.cursor = page["nextCursor"] as? String
+            feed.loaded = true
+            feed.issue = nil
+        } catch { feed.issue = error.localizedDescription }
+    }
+
+    func send(_ text: String, files: [URL], tab: UUID, expected: String) async throws {
+        guard let connection = connections[tab], threads[tab] == expected, connection.isReady,
+              turns[expected] == nil, approval(for: tab) == nil else { throw CodexError.server("Wait for Codex to be ready.") }
+        var input = [[String: String]]()
+        var prompt = text
+        for file in files {
+            if ["png", "jpg", "jpeg", "webp", "gif"].contains(file.pathExtension.lowercased()) {
+                input.append(["type": "localImage", "path": file.path])
+            } else { prompt += "\n" + file.path }
+        }
+        if !prompt.isEmpty { input.insert(["type": "text", "text": prompt], at: 0) }
+        _ = try await connection.request("turn/start", params: ["threadId": expected, "input": input])
+    }
 
     init() {}
 
@@ -83,19 +124,21 @@ final class CodexManager: ObservableObject {
     }
 
     func prepare(tabID: UUID, threadID: String?, cwd: String, name: String,
-                 skipPermissionPrompts: Bool) async throws -> (threadID: String, command: String) {
+                 skipPermissionPrompts: Bool, model: String? = nil) async throws -> (threadID: String, command: String) {
         let connection = connection(for: tabID)
         if let previous = retiring[tabID] {
             try await previous.value
             try Task.checkCancellation()
-            retiring[tabID] = nil
         }
+        if let threadID, let (_, pending) = draining[threadID] { try await pending.value }
+        try Task.checkCancellation()
         try await connection.connect()
         try Task.checkCancellation()
-        let permissions: [String: Any] = [
+        var permissions: [String: Any] = [
             "approvalPolicy": skipPermissionPrompts ? "never" : "on-request",
             "sandbox": skipPermissionPrompts ? "danger-full-access" : "workspace-write",
         ]
+        if let model, !model.isEmpty { permissions["model"] = model }
         let response: [String: Any]
         if let threadID {
             response = try await connection.request("thread/resume", params: ["threadId": threadID, "excludeTurns": true].merging(permissions) { _, new in new })
@@ -104,6 +147,7 @@ final class CodexManager: ObservableObject {
         }
         guard let thread = response["thread"] as? [String: Any], let id = thread["id"] as? String,
               let endpoint = connection.endpoint else { throw CodexError.server("Codex didn't return a conversation ID") }
+        guard threadID == nil || threadID == id else { throw CodexError.server("Codex returned a different conversation. The saved ID was kept.") }
         // Naming materializes a new conversation before a second client (the TUI)
         // resumes it, including conversations with no user turn yet.
         if threadID == nil {
@@ -255,7 +299,24 @@ final class CodexManager: ObservableObject {
     func close(_ tabID: UUID) {
         if let connection = connections.removeValue(forKey: tabID) {
             connection.close()
-            retiring[tabID] = Task { try await connection.waitForShutdown() }
+            let earlier = retiring[tabID]
+            let pending = Task {
+                if let earlier { try await earlier.value }
+                try await connection.waitForShutdown()
+            }
+            retiring[tabID] = pending
+            let marker = UUID()
+            if let thread = threads[tabID] {
+                draining[thread] = (marker, pending)
+                Task {
+                    _ = await pending.result
+                    if draining[thread]?.0 == marker { draining[thread] = nil }
+                }
+            }
+            Task {
+                _ = await pending.result
+                if retiring[tabID] == pending { retiring[tabID] = nil }
+            }
         }
         clearActivity(tabID)
         threads[tabID] = nil
@@ -382,6 +443,11 @@ final class CodexManager: ObservableObject {
               let params = message["params"] as? [String: Any] else { return }
         let thread = params["threadId"] as? String
         if let thread, threads[owner] != thread, agentOwners[thread] != owner { return }
+        if let thread, threads[owner] == thread {
+            observers[owner]?.event(method, params)
+            if method == "item/completed", let item = params["item"] as? [String: Any],
+               let entry = ChatEntry.codex(item), entry.kind == .user { onPrompt?(owner, entry.text) }
+        }
         if let approval = CodexApproval(message: message), completedTurns[approval.threadID] != approval.turnID,
            turns[approval.threadID] == approval.turnID || (turns[approval.threadID] == nil && [.working, .blocked].contains(status[approval.threadID]?.state)) {
             turns[approval.threadID] = approval.turnID

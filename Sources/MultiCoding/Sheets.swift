@@ -32,7 +32,7 @@ struct QuickSwitcher: View {
                 .focused($focused)
                 .onSubmit { if let first = matches.first { pick(first.id) } }
             Divider()
-            List(matches.prefix(15)) { match in
+            List(matches) { match in
                 Button { pick(match.id) } label: {
                     HStack {
                         Circle()
@@ -57,6 +57,8 @@ struct QuickSwitcher: View {
     }
 
     private func pick(_ id: UUID) {
+        if store.tab(id)?.archived == true { store.setArchive(id, false) }
+        store.grid = false
         store.selectedTabID = id
         dismiss()
     }
@@ -200,6 +202,7 @@ struct GroupEditSheet: View {
     @State private var useWorktrees = false
     @State private var skipAgentPermissionPrompts = false
     @State private var worktreeSetup = ""
+    @State private var models: [String: String] = [:]
 
     var body: some View {
         Form {
@@ -208,6 +211,10 @@ struct GroupEditSheet: View {
             HStack {
                 TextField("Folder", text: $directory, prompt: Text("~"))
                 Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
+            }
+            ForEach([SessionProvider.codex, .claude, .gemini]) { provider in
+                TextField(provider.label + " model", text: Binding(get: { models[provider.rawValue] ?? "" },
+                    set: { models[provider.rawValue] = $0.trimmingCharacters(in: .whitespacesAndNewlines) }), prompt: Text("CLI default"))
             }
             Toggle("Give new sessions their own Git worktree", isOn: $useWorktrees)
             Toggle("Skip permission prompts for all agents", isOn: $skipAgentPermissionPrompts)
@@ -234,6 +241,7 @@ struct GroupEditSheet: View {
             directory = group.directory ?? ""
             useWorktrees = group.useWorktrees
             skipAgentPermissionPrompts = group.skipAgentPermissionPrompts
+            models = group.models
             worktreeSetup = group.worktreeSetup
         }
     }
@@ -244,6 +252,7 @@ struct GroupEditSheet: View {
             group.directory = directory.isEmpty ? nil : directory
             group.useWorktrees = useWorktrees
             group.skipAgentPermissionPrompts = skipAgentPermissionPrompts
+            group.models = models
             group.worktreeSetup = worktreeSetup.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         dismiss()
@@ -278,6 +287,7 @@ struct RecentSessionsSheet: View {
 
     private var openIDs: Set<String> {
         Set(store.allTabs.compactMap { entry in
+            guard store.runtime[entry.tab.id]?.live == true else { return nil }
             switch store.provider(of: entry.tab) {
             case .claude: return "claude:" + entry.tab.claudeSessionID.uuidString.lowercased()
             case .codex: return entry.tab.codexThreadID.map { "codex:" + $0 }
@@ -305,6 +315,7 @@ struct RecentSessionsSheet: View {
             }
             .padding(12)
             Picker("Agent", selection: $provider) {
+                Text("All").tag(SessionProvider.shell)
                 Text("Claude Code").tag(SessionProvider.claude)
                 Text("Codex").tag(SessionProvider.codex)
                 Text("Antigravity").tag(SessionProvider.gemini)
@@ -316,7 +327,7 @@ struct RecentSessionsSheet: View {
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if matches.isEmpty {
-                Text(error ?? (sessions.isEmpty ? "No \(provider.label) conversations found" : "No matches"))
+                Text(error ?? (sessions.isEmpty ? "No conversations found" : "No matches"))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -342,7 +353,13 @@ struct RecentSessionsSheet: View {
             loaded = false; error = nil; sessions = []
             do {
                 let result: [RecentConversation]
-                if provider == .codex {
+                if provider == .shell {
+                    async let claude = Task.detached { RecentSession.load().map(RecentConversation.claude) }.value
+                    async let agy = Task.detached { ((try? AntigravityConversation.load()) ?? []).map(RecentConversation.antigravity) }.value
+                    let codex = (try? await CodexManager.shared.recent()) ?? []
+                    let local = await (claude, agy)
+                    result = (local.0 + local.1 + codex.map(RecentConversation.codex)).sorted { $0.date > $1.date }
+                } else if provider == .codex {
                     result = try await CodexManager.shared.recent().map(RecentConversation.codex)
                 } else if provider == .gemini {
                     result = try await Task.detached { try AntigravityConversation.load().map(RecentConversation.antigravity) }.value
@@ -362,6 +379,7 @@ struct RecentSessionsSheet: View {
         Button { pick(session) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
+                    if provider == .shell { Text(String(session.id.prefix { $0 != ":" }).capitalized).font(.caption).foregroundStyle(.secondary) }
                     Text(session.prompt).lineLimit(1)
                     Spacer()
                     if openIDs.contains(session.id) {
@@ -383,6 +401,7 @@ struct RecentSessionsSheet: View {
     }
 
     private func pick(_ session: RecentConversation) {
+        store.grid = false
         switch session {
         case .claude(let recent): store.openClaudeSession(recent)
         case .codex(let recent): store.openCodexSession(recent)

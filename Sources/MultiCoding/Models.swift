@@ -51,6 +51,9 @@ struct TabItem: Identifiable, Codable, Hashable {
     var worktree: Worktree?
     /// The name follows the title Claude Code gives the conversation until the session is renamed.
     var autoName: Bool
+    var pinned = false
+    var archived = false
+    var lastOpened: Date?
 
     init(name: String, directory: String? = nil, command: String? = nil, worktree: Worktree? = nil) {
         self.name = name
@@ -75,6 +78,9 @@ struct TabItem: Identifiable, Codable, Hashable {
         antigravityStarted = try c.decodeIfPresent(Bool.self, forKey: .antigravityStarted) ?? false
         antigravityConversationID = try c.decodeIfPresent(String.self, forKey: .antigravityConversationID)
         worktree = try c.decodeIfPresent(Worktree.self, forKey: .worktree)
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        lastOpened = try c.decodeIfPresent(Date.self, forKey: .lastOpened)
         autoName = try c.decodeIfPresent(Bool.self, forKey: .autoName) ?? Self.isDefaultName(name)
     }
 
@@ -122,6 +128,8 @@ struct TabGroup: Identifiable, Codable, Hashable {
     var skipAgentPermissionPrompts = false
     /// Runs in each new worktree before the session's command, e.g. to copy ignored
     /// files like `.env` or install dependencies. Empty runs nothing.
+    var favorite = false
+    var models: [String: String] = [:]
     var worktreeSetup = ""
     var tabs: [TabItem] = []
 
@@ -141,6 +149,8 @@ struct TabGroup: Identifiable, Codable, Hashable {
         isCollapsed = try c.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
         useWorktrees = try c.decodeIfPresent(Bool.self, forKey: .useWorktrees) ?? false
         skipAgentPermissionPrompts = try c.decodeIfPresent(Bool.self, forKey: .skipAgentPermissionPrompts) ?? false
+        favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        models = try c.decodeIfPresent([String: String].self, forKey: .models) ?? [:]
         worktreeSetup = try c.decodeIfPresent(String.self, forKey: .worktreeSetup) ?? ""
         tabs = try c.decodeIfPresent([TabItem].self, forKey: .tabs) ?? []
     }
@@ -193,6 +203,16 @@ struct Workspace: Codable {
 struct TabRuntime: Equatable {
     var provider: SessionProvider?
     var agentConnected = false
+    var connecting = false
+    var live: Bool { !exited && (connecting || agentConnected || busy || statusState == .blocked) }
+    var phase: String {
+        if connecting { return "Connecting" }
+        if statusState == .error { return agentConnected ? "Task failed" : "Connection failed" }
+        if exited { return "Stopped" }
+        if statusState == .blocked { return awaitsPermission ? "Waiting for approval" : "Waiting for input" }
+        if statusState == .working { return "Working" }
+        return live ? "Ready" : "Stopped"
+    }
     var title = ""
     var cwd: String?
     var hasActivity = false
@@ -291,11 +311,18 @@ enum Persistence {
     static func save(_ workspace: Workspace) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(workspace) else { return }
-        if let current = try? Data(contentsOf: workspaceURL), current != data,
-           (try? JSONDecoder().decode(Workspace.self, from: current)) != nil {
-            try? current.write(to: backupURL, options: .atomic)
-        }
-        try? data.write(to: workspaceURL, options: .atomic)
+        do {
+            let data = try encoder.encode(workspace)
+            if let current = try? Data(contentsOf: workspaceURL), current != data,
+               (try? JSONDecoder().decode(Workspace.self, from: current)) != nil {
+                do { try current.write(to: backupURL, options: .atomic) }
+                catch { report("Backup failed", error) }
+            }
+            try data.write(to: workspaceURL, options: .atomic)
+        } catch { report("Workspace could not be saved", error) }
+    }
+
+    private static func report(_ title: String, _ error: Error) {
+        Task { @MainActor in Notices.shared.post(title, detail: error.localizedDescription, isError: true) }
     }
 }

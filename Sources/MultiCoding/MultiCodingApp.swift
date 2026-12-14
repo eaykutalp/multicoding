@@ -20,7 +20,7 @@ struct MultiCodingApp: App {
         .windowStyle(.titleBar)
         .commands { AppCommands(store: store) }
 
-        Settings { SettingsView() }
+        Settings { SettingsView().environmentObject(store) }
     }
 }
 
@@ -49,7 +49,8 @@ enum Prefs {
 
     static let all = [confirmQuit, showFolderPath, sidebarWidth, usageInterval, theme, autoResume, showFiles, filesByDate,
                       filesBrowserCollapsed, previewWrapLines, panelTab, fontFamily, fontSize,
-                      notifyNeedsYou, notifyDone, notifyPrograms, notifyStyle, notifySound, welcomed]
+                      notifyNeedsYou, notifyDone, notifyPrograms, notifyStyle, notifySound, welcomed,
+                      "defaultLayout", "lastLayout", "promptTemplates", "jumpKey", "gridKey"]
 
     /// A beta build (./build.sh --beta) starts out with the release app's settings, such as
     /// the theme and font, instead of the defaults. Only on its first launch.
@@ -81,6 +82,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            WorkspaceSettings()
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
                     ForEach(Theme.allCases) { Text($0.label).tag($0.rawValue) }
@@ -133,7 +135,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: 510, height: 610)
     }
 }
 
@@ -189,11 +191,21 @@ struct ContentView: View {
         } content: {
             HSplitView {
                 VStack(spacing: 0) {
-                    SessionHeader(theme: theme, showFiles: $showFiles)
+                    if store.grid {
+                        HStack {
+                            Label("Live sessions", systemImage: "square.grid.2x2").font(.headline)
+                            Spacer()
+                            Button("Done") { store.grid = false }
+                        }.padding(8)
+                    } else {
+                        SessionHeader(theme: theme, showFiles: $showFiles)
+                    }
                     // Over the terminal, so a notice doesn't resize the session.
                     ZStack(alignment: .top) {
-                        if let id = store.selectedTabID, let term = store.terminal(for: id) {
-                            TerminalHost(termView: term, theme: theme)
+                        if store.grid {
+                            LiveGrid(theme: theme)
+                        } else if let tab = store.selectedTab, let term = store.terminal(for: tab.id) {
+                            SessionSurface(tab: tab, terminal: term, theme: theme)
                         } else {
                             ContentUnavailableView("No session", systemImage: "terminal", description: Text("Press ⌘T to start one."))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -203,7 +215,7 @@ struct ContentView: View {
                     }
                 }
                 .frame(minWidth: 360)
-                if showFiles {
+                if showFiles && !store.grid {
                     RightPanel(root: projectRoot, theme: theme)
                         .frame(minWidth: 260, idealWidth: 380, maxWidth: 900)
                 }
@@ -272,7 +284,8 @@ struct SessionHeader: View {
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
-                if rt.busy {
+                if rt.connecting { ProgressView().controlSize(.mini) }
+                else if rt.busy {
                     Button { store.stop(tab.id) } label: { Image(systemName: "stop.fill") }
                         .help("Interrupt (Ctrl-C)")
                 } else if !rt.agentConnected {
@@ -297,6 +310,8 @@ struct SessionHeader: View {
 }
 
 struct AppCommands: Commands {
+    @AppStorage("jumpKey") private var jumpKey = "k"
+    @AppStorage("gridKey") private var gridKey = "g"
     @ObservedObject var store: Store
 
     var body: some Commands {
@@ -354,7 +369,8 @@ struct AppCommands: Commands {
             Button("Start or Continue Session") { if let id = store.selectedTabID { store.start(id) } }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
             Divider()
-            Button("Jump to Session…") { store.showQuickSwitcher = true }.keyboardShortcut("k")
+            Button("Jump to Session…") { store.showQuickSwitcher = true }.keyboardShortcut(KeyEquivalent(jumpKey.first ?? "k"))
+            Button("Live Grid") { store.grid.toggle() }.keyboardShortcut(KeyEquivalent(gridKey.first ?? "g"), modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .help) {
             Button("Welcome to MultiCoding…") { store.showWelcome = true }

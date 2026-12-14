@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0 beta
+
+- Reopen stopped conversations from history, coordinate Codex shutdown by thread, and report startup and persistence errors.
+- Add Chat, Split and Grid views, project favorites, session pins and archive, combined history, templates, per-project models, and connection diagnostics.
+
 ## 0.8.10
 
 - Fix resuming long Codex conversations by avoiding full history downloads during management requests.

@@ -22,7 +22,7 @@ struct Sidebar: View {
     /// native drag reorder projects and move sessions between them.
     private var rows: [SidebarRow] {
         store.groups.flatMap { group in
-            [SidebarRow.group(group)] + (group.isCollapsed ? [] : group.tabs.map { .tab($0, groupID: group.id) })
+            [SidebarRow.group(group)] + (group.isCollapsed ? [] : group.tabs.filter { !$0.archived || $0.id == store.selectedTabID }.map { .tab($0, groupID: group.id) })
         }
     }
 
@@ -48,6 +48,10 @@ struct Sidebar: View {
             // over the buttons and take their clicks. A 1pt gap keeps it below them.
             Spacer(minLength: 0).frame(height: 1)
 
+            ProjectPicker()
+            if let group = store.groups.first(where: { $0.id == store.focusProject }) {
+                ProjectSessions(project: group)
+            } else {
             List(selection: $store.selectedTabID) {
                 ForEach(rows) { row in
                     switch row {
@@ -69,6 +73,13 @@ struct Sidebar: View {
             .tint(Color(red: 0.35, green: 0.48, blue: 0.64))
             .scrollContentBackground(.hidden)
 
+            let archived = store.allTabs.map(\.tab).filter(\.archived)
+            if !archived.isEmpty {
+                Menu("Archived (\(archived.count))") {
+                    ForEach(archived) { tab in Button("Restore " + tab.name) { store.setArchive(tab.id, false) } }
+                }.padding(8)
+            }
+            }
             Rectangle().fill(.primary.opacity(0.08)).frame(height: 1)
             UsageView()
         }
@@ -113,6 +124,7 @@ struct TabRow: View {
 
     private func statusText(_ runtime: TabRuntime) -> String? {
         if runtime.exited { return "Stopped" }
+        if runtime.provider == .codex { return runtime.phase }
         if let state = runtime.statusState, state != .idle {
             return runtime.statusLine(showFolder: false)
         }
@@ -205,7 +217,9 @@ struct TabRow: View {
             Spacer(minLength: 4)
             ZStack {
             if hovering {
-                if rt.busy || (store.provider(of: tab) == .codex && rt.agentConnected) {
+                if rt.connecting {
+                        ProgressView().controlSize(.small)
+                    } else if rt.busy || (store.provider(of: tab) == .codex && rt.agentConnected) {
                     Button { store.stop(tab.id) } label: { Image(systemName: "stop.fill") }
                         .help(store.provider(of: tab) == .codex ? "Interrupt Codex" : "Interrupt (Ctrl-C)")
                 } else if !rt.agentConnected {
@@ -364,6 +378,9 @@ struct TabMenu: View {
     let groupID: UUID
 
     var body: some View {
+        Button(tab.pinned ? "Unpin" : "Pin") { store.updateTab(tab.id) { $0.pinned.toggle() } }
+        Button(tab.archived ? "Restore" : "Archive") { store.setArchive(tab.id, !tab.archived) }
+        Divider()
         Button("Rename") { store.renamingID = tab.id }
         Button("Edit Session…") { store.editingTabID = tab.id }
         Menu("Color") {

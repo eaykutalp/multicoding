@@ -10,6 +10,19 @@ extension UUID: Identifiable {
 final class Store: ObservableObject {
     static let shared = Store()
 
+    @Published var focusProject: UUID?
+    @Published var grid = false
+    @Published var diagnostics: [String] = []
+    @Published var modes: [UUID: String] = [:]
+    var attachments: [UUID: [URL]] = [:]
+    var drafts: [UUID: String] = [:]
+    var terminalPIDs: [UUID: Int32] {
+        terminals.compactMapValues { $0.process.shellPid > 0 ? $0.process.shellPid : nil }
+    }
+    func log(_ id: UUID, _ detail: String) {
+        diagnostics.insert(Date().formatted(date: .omitted, time: .standard) + "  " + (tab(id)?.name ?? "Session") + " · " + detail, at: 0)
+        diagnostics = Array(diagnostics.prefix(100))
+    }
     @Published var groups: [TabGroup]
     @Published var selectedTabID: UUID? {
         didSet {
@@ -20,8 +33,11 @@ final class Store: ObservableObject {
                    self?.runtime[previous]?.statusState == .blocked {
                     self?.requestAttention(previous)
                 }
-                self?.clearAttention(id)
-                self?.refreshBusy(id)
+                guard let self, self.selectedTabID == id else { return }
+                if let group = self.group(containing: id), self.focusProject != nil { self.focusProject = group.id }
+                self.updateTab(id) { $0.lastOpened = Date() }
+                self.clearAttention(id)
+                self.refreshBusy(id)
             }
         }
     }
@@ -98,10 +114,10 @@ final class Store: ObservableObject {
         }
         self.groups = groups
         let allIDs = Set(groups.flatMap { $0.tabs.map(\.id) })
-        if let sel = saved?.selectedTabID, allIDs.contains(sel) {
+        if let sel = saved?.selectedTabID, allIDs.contains(sel), !groups.contains(where: { $0.tabs.contains(where: { $0.id == sel && $0.archived }) }) {
             selectedTabID = sel
         } else {
-            selectedTabID = groups.first(where: { !$0.tabs.isEmpty })?.tabs.first?.id
+            selectedTabID = groups.flatMap(\.tabs).first(where: { !$0.archived })?.id
         }
         if repairedSessionNames {
             Persistence.save(Workspace(groups: groups, selectedTabID: selectedTabID))
@@ -135,7 +151,9 @@ final class Store: ObservableObject {
                 $0.busy = status.state == .working || status.state == .blocked
                 if !CodexManager.shared.isConnected(id) { $0.agentConnected = false }
             }
+            if status.state == .error, let message = status.detail { self.log(id, message) }
         }
+        CodexManager.shared.onPrompt = { [weak self] id, text in self?.nameFromPrompt(id, text) }
         CodexManager.shared.onThreadChange = { [weak self] id, thread in
             self?.updateTab(id) { $0.codexThreadID = thread }
             self?.save()
@@ -183,7 +201,7 @@ final class Store: ObservableObject {
     var selectedProvider: SessionProvider { selectedTab.map(provider(of:)) ?? .shell }
 
     var selectedGroup: TabGroup? {
-        selectedTabID.flatMap(group(containing:)) ?? groups.first
+        selectedTabID.flatMap(group(containing:)) ?? groups.first(where: { $0.id == focusProject }) ?? groups.first
     }
 
     var allTabs: [(tab: TabItem, group: TabGroup)] {
@@ -201,11 +219,11 @@ final class Store: ObservableObject {
         if let view = terminals[tabID] { return view }
         guard let loc = location(of: tabID) else { return nil }
         return makeTerminal(tab: groups[loc.group].tabs[loc.tab], group: groups[loc.group],
-                            command: UserDefaults.standard.bool(forKey: Prefs.autoResume) ? nil : "")
+                            command: UserDefaults.standard.bool(forKey: Prefs.autoResume) && !groups[loc.group].tabs[loc.tab].archived ? nil : "")
     }
 
     private func startAllSessions() {
-        let all = allTabs
+        let all = allTabs.filter { !$0.tab.archived }
         let ordered = all.filter { $0.tab.id == selectedTabID } + all.filter { $0.tab.id != selectedTabID }
         var delay: TimeInterval = 0
         for entry in ordered {
@@ -214,7 +232,7 @@ final class Store: ObservableObject {
                 guard let self, self.terminals[id] == nil, let loc = self.location(of: id) else { return }
                 _ = self.makeTerminal(tab: self.groups[loc.group].tabs[loc.tab], group: self.groups[loc.group])
             }
-            delay += 0.25
+            delay += 0.65
         }
     }
 
@@ -273,7 +291,7 @@ final class Store: ObservableObject {
         )
         update(tab.id) {
             $0.provider = provider; $0.agentConnected = false
-            $0.exited = false; $0.cwd = dir; $0.title = ""
+            $0.connecting = false; $0.busy = false; $0.exited = false; $0.cwd = dir; $0.title = ""
             $0.statusState = nil; $0.statusKind = nil; $0.statusDetail = nil; $0.statusChildren = []
         }
         if provider == .gemini { updateTab(tab.id) { $0.antigravityStarted = true } }
@@ -284,6 +302,9 @@ final class Store: ObservableObject {
         // A tab without a project folder (or whose folder is gone) opens in the home folder;
         // there the agent waits until the user starts it.
         if command == nil, !provider.startsAutomatically(in: dir, home: home) {
+            if provider == .codex {
+                update(tab.id) { $0.statusState = .error; $0.statusDetail = "Choose a valid project folder before continuing." }
+            }
             Notices.shared.post("\(provider.label) didn't start in \(tab.name)",
                                 detail: "The session has no project folder, so it opened in your home folder. Set one with Edit Session… or Edit Project…, or start \(provider.label) yourself.",
                                 isError: true)
@@ -296,7 +317,8 @@ final class Store: ObservableObject {
             let token = UUID()
             pendingCommands[tab.id] = token
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                if self?.pendingCommands[tab.id] == token { self?.pendingCommands[tab.id] = nil }
+                guard self?.pendingCommands[tab.id] == token, self?.terminals[tab.id] === view else { return }
+                self?.pendingCommands[tab.id] = nil
                 view.send(txt: command + "\n")
             }
         }
@@ -304,31 +326,74 @@ final class Store: ObservableObject {
 
     private func startCodex(_ view: TermView, tab: TabItem, cwd: String, skipPermissionPrompts: Bool) {
         guard codexStarts[tab.id] == nil else { return }
-        update(tab.id) { $0.busy = true; $0.statusState = .working; $0.statusDetail = "Connecting to Codex…" }
+        update(tab.id) { $0.connecting = true; $0.busy = true; $0.statusState = .working; $0.statusDetail = "Connecting to Codex…" }
         codexStarts[tab.id] = Task { [weak self, weak view] in
             defer {
                 if let self, let view, self.terminals[tab.id] === view { self.codexStarts[tab.id] = nil }
             }
             do {
-                let launch = try await CodexManager.shared.prepare(tabID: tab.id, threadID: tab.codexThreadID,
+                let model = self?.group(containing: tab.id)?.models["codex"]
+                func prepare() async throws -> (threadID: String, command: String) {
+                    try await CodexManager.shared.prepare(tabID: tab.id, threadID: tab.codexThreadID,
                                                                   cwd: cwd, name: tab.name,
-                                                                  skipPermissionPrompts: skipPermissionPrompts)
+                                                                  skipPermissionPrompts: skipPermissionPrompts, model: model)
+                }
+                let launch: (threadID: String, command: String)
+                do { launch = try await prepare() }
+                catch {
+                    // Never replay a new thread/start after an ambiguous timeout.
+                    guard tab.codexThreadID != nil, let failure = error as? CodexError else { throw error }
+                    switch failure {
+                    case .timeout, .disconnected, .unavailable:
+                        self?.log(tab.id, "Retrying saved conversation")
+                        try await Task.sleep(for: .seconds(1))
+                        try Task.checkCancellation()
+                        launch = try await prepare()
+                    case .server: throw error
+                    }
+                }
                 try Task.checkCancellation()
                 guard let self, let view, self.terminals[tab.id] === view else { return }
                 self.updateTab(tab.id) { $0.codexThreadID = launch.threadID }
                 self.save()
-                self.update(tab.id) { $0.agentConnected = true; $0.busy = false }
                 let setup = self.codexSetup.removeValue(forKey: tab.id)
                 view.send(txt: (setup.map { Self.afterSetup($0, launch.command) } ?? launch.command) + "\n")
+                var stable = 0
+                for _ in 0..<(setup == nil ? 100 : 1200) {
+                    try await Task.sleep(for: .milliseconds(150))
+                    guard self.terminals[tab.id] === view else { return }
+                    guard CodexManager.shared.isConnected(tab.id) else { throw CodexError.disconnected }
+                    if self.acceptsBracketedPaste(tab.id) && Self.hasChildProcess(of: view.process.shellPid) {
+                        stable += 1
+                        if stable >= 2 {
+                            let sample = await Task.detached(priority: .userInitiated) { ProcessSample.capture() }.value
+                            try Task.checkCancellation()
+                            guard self.terminals[tab.id] === view else { return }
+                            if sample.hasAgent(.codex, below: view.process.shellPid) { break }
+                            stable = 0
+                        }
+                    } else { stable = 0 }
+                }
+                guard stable >= 2, CodexManager.shared.isConnected(tab.id) else { throw CodexError.server("Codex terminal did not become ready. Check the terminal before retrying.") }
+                self.update(tab.id) {
+                    $0.connecting = false
+                    $0.agentConnected = true
+                    if $0.statusDetail == "Connecting to Codex…" { $0.statusDetail = nil; $0.statusState = .idle }
+                    $0.busy = $0.statusState == .working || $0.statusState == .blocked
+                }
+                self.log(tab.id, "Connected")
             } catch {
                 guard !Task.isCancelled, let self, let view, self.terminals[tab.id] === view else { return }
-                self.update(tab.id) { $0.busy = false; $0.statusState = .error; $0.statusDetail = error.localizedDescription }
+                self.log(tab.id, error.localizedDescription)
+                self.update(tab.id) { $0.connecting = false; $0.agentConnected = false; $0.busy = false; $0.statusState = .error; $0.statusDetail = error.localizedDescription }
             }
         }
     }
 
     private func closeCodex(_ id: UUID) {
+        pendingCommands[id] = nil
         codexStarts.removeValue(forKey: id)?.cancel()
+        if runtime[id]?.connecting == true { update(id) { $0.connecting = false } }
         CodexManager.shared.close(id)
     }
 
@@ -398,6 +463,7 @@ final class Store: ObservableObject {
     /// Interrupts whatever runs in the shell, like Ctrl-C. Sent twice because Claude Code
     /// asks for a second Ctrl-C to exit. The shell itself stays at its prompt.
     func stop(_ id: UUID) {
+        if runtime[id]?.connecting == true { kill(id); return }
         if runtime[id]?.provider == .codex {
             guard let view = terminals[id], !(runtime[id]?.exited ?? true),
                   codexStarts[id] == nil, codexStopping.insert(id).inserted else { return }
@@ -524,7 +590,13 @@ final class Store: ObservableObject {
         let busy = pid > 0 && Self.hasChildProcess(of: pid)
         if runtime[id]?.provider == .codex {
             guard codexStarts[id] == nil else { return }
-            if !busy { update(id) { $0.agentConnected = false; $0.busy = false } }
+            if !busy {
+                update(id) {
+                    $0.agentConnected = false
+                    $0.busy = false
+                    if $0.statusState != .error { $0.statusState = nil; $0.statusDetail = nil; $0.statusKind = nil }
+                }
+            }
             return
         }
         update(id) { $0.busy = busy }
@@ -542,13 +614,21 @@ final class Store: ObservableObject {
 
     /// Starts the selected provider in an idle shell or resumes its exact saved chat.
     func start(_ id: UUID) {
-        guard let loc = location(of: id), pendingCommands[id] == nil, !codexStopping.contains(id) else { return }
+        guard let loc = location(of: id), codexStarts[id] == nil, pendingCommands[id] == nil, !codexStopping.contains(id) else { return }
+        if groups[loc.group].tabs[loc.tab].archived { updateTab(id) { $0.archived = false } }
         // Play on a background row should also bring that session's terminal into view.
         selectedTabID = id
         let tab = groups[loc.group].tabs[loc.tab]
         // The Codex App Server token is injected into the shell when its terminal is
         // created. After Stop closes that server, Play must create a fresh shell too;
         // reusing the old shell would send the stale token and get HTTP 401.
+        if tab.resolvedProvider(in: groups[loc.group]) == .codex,
+           runtime[id]?.statusState == .error && runtime[id]?.agentConnected != true,
+           let view = terminals[id], Self.hasChildProcess(of: view.process.shellPid) {
+            modes[id] = SessionLayout.terminal.rawValue
+            Notices.shared.post("Terminal is still active", detail: "Inspect the running process or choose Restart Session to replace it.", isError: true)
+            return
+        }
         if tab.resolvedProvider(in: groups[loc.group]) == .codex,
            !CodexManager.shared.isConnected(id) {
             restart(id)
@@ -595,7 +675,8 @@ final class Store: ObservableObject {
             let command = raw == "gemini" ? "agy" : raw
             let resumed = if let id = tab.antigravityConversationID, command == "agy" { "agy --conversation \(id)" } else { command }
             // Never guess the workspace's latest conversation when a tab has no ID.
-            return Self.withPermissionBypass(resumed, provider: .gemini, enabled: group.skipAgentPermissionPrompts)
+            let model = group.models["gemini"] ?? ""
+            return Self.withPermissionBypass(model.isEmpty ? resumed : resumed + " --model " + Git.quote(model), provider: .gemini, enabled: group.skipAgentPermissionPrompts)
         }
         if tab.resolvedProvider(in: group) == .codex, raw == "codex",
            let threadID = tab.codexThreadID {
@@ -604,7 +685,8 @@ final class Store: ObservableObject {
         }
         guard tab.resolvedProvider(in: group) == .claude else { return raw }
         let session = tab.claudeSessionID.uuidString.lowercased()
-        let command = SessionProvider.claudeCommand(raw, sessionID: tab.claudeSessionID, conversationExists: Self.claudeSessionExists(session))
+        var command = SessionProvider.claudeCommand(raw, sessionID: tab.claudeSessionID, conversationExists: Self.claudeSessionExists(session))
+        if let model = group.models["claude"], !model.isEmpty { command += " --model " + Git.quote(model) }
         return Self.withPermissionBypass(command, provider: .claude, enabled: group.skipAgentPermissionPrompts)
     }
 
@@ -649,7 +731,7 @@ final class Store: ObservableObject {
     /// Opens an existing Claude conversation as a session in the project for its folder.
     func openClaudeSession(_ recent: RecentSession) {
         if let existing = allTabs.first(where: { $0.tab.claudeSessionID == recent.id && provider(of: $0.tab) == .claude }) {
-            selectedTabID = existing.tab.id
+            continueRecent(existing.tab)
             return
         }
         let gi: Int
@@ -668,7 +750,7 @@ final class Store: ObservableObject {
 
     func openAntigravitySession(_ recent: AntigravityConversation) {
         if let existing = allTabs.first(where: { provider(of: $0.tab) == .gemini && $0.tab.antigravityConversationID == recent.id }) {
-            selectedTabID = existing.tab.id
+            continueRecent(existing.tab)
             return
         }
         let groupID: UUID
@@ -686,9 +768,25 @@ final class Store: ObservableObject {
         addSession(tab, to: groupID)
     }
 
+    private func continueRecent(_ tab: TabItem) {
+        if tab.archived { updateTab(tab.id) { $0.archived = false } }
+        if let project = group(containing: tab.id), project.isCollapsed {
+            updateGroup(project.id) { $0.isCollapsed = false }
+        }
+        selectedTabID = tab.id
+        refreshBusy(tab.id)
+        guard runtime[tab.id]?.live != true else { return }
+        if let directory = directory(of: tab), !FileManager.default.fileExists(atPath: directory) {
+            editingTabID = tab.id
+            Notices.shared.post("Project folder missing", detail: "Choose a folder for this conversation.", isError: true)
+            return
+        }
+        start(tab.id)
+    }
+
     func openCodexSession(_ recent: CodexConversation) {
         if let existing = allTabs.first(where: { $0.tab.codexThreadID == recent.id && provider(of: $0.tab) == .codex }) {
-            selectedTabID = existing.tab.id
+            continueRecent(existing.tab)
             return
         }
         let groupID: UUID
@@ -732,7 +830,8 @@ final class Store: ObservableObject {
         case .directory(let dir):
             update(id) { $0.cwd = dir }
         case .exited:
-            update(id) { $0.exited = true; $0.statusState = nil; $0.statusKind = nil; $0.statusChildren = []; $0.busy = false }
+            closeCodex(id)
+            update(id) { $0.agentConnected = false; $0.exited = true; $0.statusState = nil; $0.statusKind = nil; $0.statusChildren = []; $0.busy = false }
         case .openPath(let path):
             previewRequest = path
         case .status(let state, let kind, let message, let children):
@@ -824,6 +923,13 @@ final class Store: ObservableObject {
 
     // MARK: Tabs
 
+    func nameFromPrompt(_ id: UUID, _ text: String) {
+        guard let current = tab(id), current.autoName, TabItem.isDefaultName(current.name),
+              let line = text.split(separator: "\n").first else { return }
+        let title = String(line.prefix(55)).trimmingCharacters(in: .whitespaces)
+        if !title.isEmpty { updateTab(id) { $0.name = title; $0.autoName = false } }
+    }
+
     func newTab(in groupID: UUID? = nil, command: String? = nil) {
         let command = command ?? ""
         guard let gi = groups.firstIndex(where: { $0.id == (groupID ?? selectedGroup?.id) }) ?? groups.indices.first else {
@@ -883,6 +989,7 @@ final class Store: ObservableObject {
             killTree(view)
             view.removeFromSuperview()
         }
+        attachments[id] = nil; drafts[id] = nil; modes[id] = nil
         runtime[id] = nil
         Notifier.shared.clear(tabID: id)
         browsers.removeValue(forKey: id)?.close()
@@ -890,8 +997,8 @@ final class Store: ObservableObject {
         if openCodexAgent?.tabID == id { openCodexAgent = nil }
         groups[loc.group].tabs.remove(at: loc.tab)
         if selectedTabID == id {
-            let siblings = groups[loc.group].tabs
-            selectedTabID = siblings.isEmpty ? allTabs.first?.tab.id : siblings[min(loc.tab, siblings.count - 1)].id
+            let siblings = groups[loc.group].tabs.filter { !$0.archived }
+            selectedTabID = siblings.isEmpty ? allTabs.first(where: { !$0.tab.archived })?.tab.id : siblings[min(loc.tab, siblings.count - 1)].id
         }
     }
 
@@ -962,6 +1069,7 @@ final class Store: ObservableObject {
         }
         for tab in groups[gi].tabs { closeTab(tab.id) }
         groups.remove(at: gi)
+        if focusProject == id { focusProject = nil }
         if groups.isEmpty { newGroup() }
     }
 
@@ -1024,12 +1132,12 @@ final class Store: ObservableObject {
     // MARK: Navigation
 
     func selectIndex(_ index: Int) {
-        guard let group = selectedGroup, group.tabs.indices.contains(index) else { return }
-        selectedTabID = group.tabs[index].id
+        guard let tabs = selectedGroup?.tabs.filter({ !$0.archived }), tabs.indices.contains(index) else { return }
+        selectedTabID = tabs[index].id
     }
 
     func selectRelative(_ offset: Int) {
-        let tabs = allTabs.map(\.tab.id)
+        let tabs = allTabs.filter { !$0.tab.archived }.map(\.tab.id)
         guard !tabs.isEmpty else { return }
         let current = selectedTabID.flatMap(tabs.firstIndex(of:)) ?? 0
         selectedTabID = tabs[(current + offset + tabs.count) % tabs.count]

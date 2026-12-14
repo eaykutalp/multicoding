@@ -1,0 +1,40 @@
+name: macOS tests
+on:
+  push:
+    branches: [codex/session-workspace, main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift --version && swift test
+        env:
+          SHELL: /bin/zsh
+      - name: Build isolated beta
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/session-workspace'
+        run: zsh build.sh --beta --dist --no-notarize
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/session-workspace'
+        with:
+          name: MultiCoding-Beta
+          path: build/MultiCoding-Beta-*.dmg
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify Codex resume against a temporary home
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/session-workspace'
+        env:
+          SHELL: /bin/zsh
+          MULTICODING_CODEX_INTEGRATION: '1'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts @openai/codex@0.166.0
+          export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
+          codex --version
+          swift test --skip-build --filter CodexConnectionTests
+          node scripts/codex-protocol-smoke.mjs
