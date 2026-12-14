@@ -160,7 +160,7 @@ struct ChatPane: View {
     private func monitor() async {
         if provider == .codex {
             CodexManager.shared.observe(feed, tab: tab.id)
-            if runtime.agentConnected, let thread = tab.codexThreadID {
+            if runtime.agentConnected, !feed.loaded, let thread = tab.codexThreadID {
                 await CodexManager.shared.history(feed, tab: tab.id, expected: thread)
             }
         }
@@ -192,6 +192,7 @@ struct ChatPane: View {
 
     private func isInteractive(_ sample: ProcessSample) -> Bool {
         let name = provider.command
+        // Only send to an agent launched by this tab, never to a shell prompt.
         return sample.children(terminal.process.shellPid).contains { $0.name == name || $0.name.hasPrefix(name + "-") }
             && store.acceptsBracketedPaste(tab.id)
     }
@@ -204,7 +205,8 @@ struct ChatPane: View {
         Task {
             defer { sending = false }
             do {
-                if provider == .codex, let thread = tab.codexThreadID {
+                if provider == .codex {
+                    guard let thread = tab.codexThreadID else { throw CodexError.disconnected }
                     try await CodexManager.shared.send(text, files: urls, tab: tab.id, expected: thread)
                 } else {
                     let sample = await Task.detached(priority: .userInitiated) { ProcessSample.capture() }.value
@@ -215,7 +217,9 @@ struct ChatPane: View {
                     let value = urls.isEmpty ? text : text + "\n" + TermView.shellEscaped(urls)
                     terminal.paste(value)
                     try await Task.sleep(for: .milliseconds(150))
-                    guard store.acceptsBracketedPaste(tab.id), store.terminalPIDs[tab.id] == terminal.process.shellPid else {
+                    let latest = await Task.detached(priority: .userInitiated) { ProcessSample.capture() }.value
+                    guard isInteractive(latest), store.runtime[tab.id]?.statusState != .blocked,
+                          store.terminalPIDs[tab.id] == terminal.process.shellPid else {
                         throw CodexError.server("Check the pasted message in the terminal.")
                     }
                     terminal.send(txt: "\r")

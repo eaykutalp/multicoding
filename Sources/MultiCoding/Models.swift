@@ -312,13 +312,13 @@ enum Persistence {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
-        let data = try encoder.encode(workspace)
-        if let current = try? Data(contentsOf: workspaceURL), current != data,
-           (try? JSONDecoder().decode(Workspace.self, from: current)) != nil {
-            do { try current.write(to: backupURL, options: .atomic) }
-            catch { report("Backup failed", error) }
-        }
-        try data.write(to: workspaceURL, options: .atomic)
+            let data = try encoder.encode(workspace)
+            if let current = try? Data(contentsOf: workspaceURL), current != data,
+               (try? JSONDecoder().decode(Workspace.self, from: current)) != nil {
+                do { try current.write(to: backupURL, options: .atomic) }
+                catch { report("Backup failed", error) }
+            }
+            try data.write(to: workspaceURL, options: .atomic)
         } catch { report("Workspace could not be saved", error) }
     }
 

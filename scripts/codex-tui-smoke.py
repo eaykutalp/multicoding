@@ -49,6 +49,8 @@ finally:
     os.close(master)
 
 text = output.decode('utf-8', errors='replace')
+if b"\x1b[?2004h" not in output:
+    sys.exit("TUI did not enable bracketed paste")
 if 'gpt-6.1-sol' not in text.lower() or 'MultiCoding local smoke' not in text:
     print(text[-4000:])
     sys.exit(1)

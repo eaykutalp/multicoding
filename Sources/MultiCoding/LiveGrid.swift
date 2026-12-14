@@ -56,8 +56,9 @@ struct LiveGrid: View {
     @State private var page = 0
 
     private var sessions: [TabItem] {
-        store.allTabs.map(\.tab).filter { tab in
-            !tab.archived && store.terminalPIDs[tab.id] != nil && store.runtime[tab.id]?.exited == false
+        let pids = store.terminalPIDs
+        return store.allTabs.map(\.tab).filter { tab in
+            !tab.archived && pids[tab.id] != nil && store.runtime[tab.id]?.exited == false
         }
     }
 
@@ -88,7 +89,7 @@ struct LiveGrid: View {
                                     store.grid = false
                                 } label: {
                                     HStack {
-                                        Circle().fill(store.runtime[tab.id]?.statusColor ?? Color.secondary).frame(width: 7)
+                                        Circle().fill(store.runtime[tab.id]?.statusColor ?? Color.secondary).frame(width: 7, height: 7)
                                         Text(tab.name).bold().lineLimit(1)
                                         Spacer()
                                         Text(sample.summary(store.terminalPIDs[tab.id] ?? 0)).font(.caption2)

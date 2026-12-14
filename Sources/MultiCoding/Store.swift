@@ -114,10 +114,10 @@ final class Store: ObservableObject {
         }
         self.groups = groups
         let allIDs = Set(groups.flatMap { $0.tabs.map(\.id) })
-        if let sel = saved?.selectedTabID, allIDs.contains(sel) {
+        if let sel = saved?.selectedTabID, allIDs.contains(sel), !groups.contains(where: { $0.tabs.contains(where: { $0.id == sel && $0.archived }) }) {
             selectedTabID = sel
         } else {
-            selectedTabID = groups.first(where: { !$0.tabs.isEmpty })?.tabs.first?.id
+            selectedTabID = groups.flatMap(\.tabs).first(where: { !$0.archived })?.id
         }
         if repairedSessionNames {
             Persistence.save(Workspace(groups: groups, selectedTabID: selectedTabID))
@@ -151,6 +151,7 @@ final class Store: ObservableObject {
                 $0.busy = status.state == .working || status.state == .blocked
                 if !CodexManager.shared.isConnected(id) { $0.agentConnected = false }
             }
+            if status.state == .error, let message = status.detail { self.log(id, message) }
         }
         CodexManager.shared.onPrompt = { [weak self] id, text in self?.nameFromPrompt(id, text) }
         CodexManager.shared.onThreadChange = { [weak self] id, thread in
@@ -582,7 +583,13 @@ final class Store: ObservableObject {
         let busy = pid > 0 && Self.hasChildProcess(of: pid)
         if runtime[id]?.provider == .codex {
             guard codexStarts[id] == nil else { return }
-            if !busy { update(id) { $0.agentConnected = false; $0.busy = false } }
+            if !busy {
+                update(id) {
+                    $0.agentConnected = false
+                    $0.busy = false
+                    if $0.statusState != .error { $0.statusState = nil; $0.statusDetail = nil; $0.statusKind = nil }
+                }
+            }
             return
         }
         update(id) { $0.busy = busy }
@@ -601,6 +608,7 @@ final class Store: ObservableObject {
     /// Starts the selected provider in an idle shell or resumes its exact saved chat.
     func start(_ id: UUID) {
         guard let loc = location(of: id), codexStarts[id] == nil, pendingCommands[id] == nil, !codexStopping.contains(id) else { return }
+        if groups[loc.group].tabs[loc.tab].archived { updateTab(id) { $0.archived = false } }
         // Play on a background row should also bring that session's terminal into view.
         selectedTabID = id
         let tab = groups[loc.group].tabs[loc.tab]
@@ -753,7 +761,13 @@ final class Store: ObservableObject {
         }
         selectedTabID = tab.id
         refreshBusy(tab.id)
-        if runtime[tab.id]?.live != true { start(tab.id) }
+        guard runtime[tab.id]?.live != true else { return }
+        if let directory = directory(of: tab), !FileManager.default.fileExists(atPath: directory) {
+            editingTabID = tab.id
+            Notices.shared.post("Project folder missing", detail: "Choose a folder for this conversation.", isError: true)
+            return
+        }
+        start(tab.id)
     }
 
     func openCodexSession(_ recent: CodexConversation) {
@@ -969,8 +983,8 @@ final class Store: ObservableObject {
         if openCodexAgent?.tabID == id { openCodexAgent = nil }
         groups[loc.group].tabs.remove(at: loc.tab)
         if selectedTabID == id {
-            let siblings = groups[loc.group].tabs
-            selectedTabID = siblings.isEmpty ? allTabs.first?.tab.id : siblings[min(loc.tab, siblings.count - 1)].id
+            let siblings = groups[loc.group].tabs.filter { !$0.archived }
+            selectedTabID = siblings.isEmpty ? allTabs.first(where: { !$0.tab.archived })?.tab.id : siblings[min(loc.tab, siblings.count - 1)].id
         }
     }
 
@@ -1041,6 +1055,7 @@ final class Store: ObservableObject {
         }
         for tab in groups[gi].tabs { closeTab(tab.id) }
         groups.remove(at: gi)
+        if focusProject == id { focusProject = nil }
         if groups.isEmpty { newGroup() }
     }
 
@@ -1103,8 +1118,8 @@ final class Store: ObservableObject {
     // MARK: Navigation
 
     func selectIndex(_ index: Int) {
-        guard let group = selectedGroup, group.tabs.indices.contains(index) else { return }
-        selectedTabID = group.tabs[index].id
+        guard let tabs = selectedGroup?.tabs.filter({ !$0.archived }), tabs.indices.contains(index) else { return }
+        selectedTabID = tabs[index].id
     }
 
     func selectRelative(_ offset: Int) {

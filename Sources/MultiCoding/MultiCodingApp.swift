@@ -190,7 +190,15 @@ struct ContentView: View {
         } content: {
             HSplitView {
                 VStack(spacing: 0) {
-                    SessionHeader(theme: theme, showFiles: $showFiles)
+                    if store.grid {
+                        HStack {
+                            Label("Live sessions", systemImage: "square.grid.2x2").font(.headline)
+                            Spacer()
+                            Button("Done") { store.grid = false }
+                        }.padding(8)
+                    } else {
+                        SessionHeader(theme: theme, showFiles: $showFiles)
+                    }
                     // Over the terminal, so a notice doesn't resize the session.
                     ZStack(alignment: .top) {
                         if store.grid {
@@ -206,7 +214,7 @@ struct ContentView: View {
                     }
                 }
                 .frame(minWidth: 360)
-                if showFiles {
+                if showFiles && !store.grid {
                     RightPanel(root: projectRoot, theme: theme)
                         .frame(minWidth: 260, idealWidth: 380, maxWidth: 900)
                 }

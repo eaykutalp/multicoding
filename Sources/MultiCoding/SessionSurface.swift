@@ -94,10 +94,12 @@ struct WorkspaceSettings: View {
     @State private var logs = false
 
     var body: some View {
-        Picker("Default Session View", selection: $layout) {
-            ForEach(SessionLayout.allCases) { mode in Text(mode.rawValue).tag(mode.rawValue) }
-            Text("Remember Last View").tag("Remember Last View")
-        }.onChange(of: layout) { _, _ in store.modes = [:] }
+        Section("Conversation layout") {
+            Picker("Default Session View", selection: $layout) {
+                ForEach(SessionLayout.allCases) { mode in Text(mode.rawValue).tag(mode.rawValue) }
+                Text("Remember Last View").tag("Remember Last View")
+            }.onChange(of: layout) { _, _ in store.modes = [:] }
+        }
         Section("Shortcuts") {
             Picker("Jump to Session", selection: $jump) {
                 ForEach(["k","j","l"], id: \.self) { Text("⌘" + $0.uppercased()).tag($0) }
