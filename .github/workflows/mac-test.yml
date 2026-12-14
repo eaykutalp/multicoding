@@ -1,0 +1,17 @@
+name: macOS tests
+on:
+  push:
+    branches: [codex/session-workspace, main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift --version && swift test
