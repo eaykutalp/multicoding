@@ -1,4 +1,4 @@
-# MultiCoding workspace beta
+# MultiCoding workspace
 
 ## Sessions and projects
 

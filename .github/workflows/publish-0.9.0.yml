@@ -1,0 +1,65 @@
+name: Package MultiCoding 0.9.0
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/publish-0.9.0.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.event.before == 'eeec59197d790f9148daea95399222e8449409b1'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Package and verify the standard app
+        run: |
+          zsh build.sh --dist --no-notarize
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/MultiCoding.app/Contents/Info.plist)" = com.emreaykutalp.multicoding
+          test "$(uname -m)" = arm64
+          codesign --verify --deep --strict build/MultiCoding.app
+          hdiutil verify build/MultiCoding-0.9.0.dmg
+          unzip -tq build/MultiCoding-0.9.0.zip
+          cd build
+          shasum -a 256 MultiCoding-0.9.0.dmg MultiCoding-0.9.0.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-packages
+          retention-days: 2
+          if-no-files-found: error
+          path: |
+            build/MultiCoding-0.9.0.dmg
+            build/MultiCoding-0.9.0.zip
+            build/SHA256SUMS.txt
+  publish:
+    runs-on: ubuntu-latest
+    needs: package
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: verified-packages
+      - name: Publish verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          **Apple Silicon · macOS 14 or later**
+
+          This build is ad hoc signed and has not been notarized by Apple. Gatekeeper may prevent it from opening. It uses your existing MultiCoding workspace. Quit the previous app before replacing it.
+
+          - Reopen stopped Codex conversations with the saved thread ID, see connection errors and retry.
+          - Choose Chat View, Terminal View, Split View or Remember Last View under Settings → Conversation layout.
+          - Switch projects, pin and archive sessions, and monitor four terminals at a time with ⇧⌘G.
+          - Search recent sessions across providers and use editable prompt templates, file attachments and project model defaults.
+
+          Codex uses live protocol events. Claude and Antigravity read local transcripts. Antigravity mirrors the terminal when a supported transcript is unavailable.
+
+          Download the DMG or ZIP below. SHA256SUMS.txt contains checksums for both.
+          NOTES
+          gh release create v0.9.0 --target "$GITHUB_SHA" --title "MultiCoding 0.9.0" --notes-file notes.md MultiCoding-0.9.0.dmg MultiCoding-0.9.0.zip SHA256SUMS.txt
