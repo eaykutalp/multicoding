@@ -32,7 +32,7 @@ struct QuickSwitcher: View {
                 .focused($focused)
                 .onSubmit { if let first = matches.first { pick(first.id) } }
             Divider()
-            List(matches.prefix(15)) { match in
+            List(matches) { match in
                 Button { pick(match.id) } label: {
                     HStack {
                         Circle()
@@ -57,6 +57,8 @@ struct QuickSwitcher: View {
     }
 
     private func pick(_ id: UUID) {
+        if store.tab(id)?.archived == true { store.setArchive(id, false) }
+        store.grid = false
         store.selectedTabID = id
         dismiss()
     }

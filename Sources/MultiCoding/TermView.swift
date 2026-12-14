@@ -242,6 +242,10 @@ final class TermView: LocalProcessTerminalView {
 
     /// The main buffer's text, scrollback included. Read it here on the main actor;
     /// the parsers below are safe to run on the copy from any thread.
+    func liveText() -> String {
+        String(decoding: getBufferAsData(kind: .active) as Data, as: UTF8.self)
+    }
+
     func scrollbackText() -> String {
         String(data: getBufferAsData(kind: .normal), encoding: .utf8) ?? ""
     }
@@ -308,6 +312,8 @@ struct TerminalHost: NSViewRepresentable {
     let termView: TermView
     let theme: Theme
 
+    var focus = true
+
     final class Coordinator { var currentID: UUID? }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -326,6 +332,7 @@ struct TerminalHost: NSViewRepresentable {
         termView.frame = container.bounds
         termView.autoresizingMask = [.width, .height]
         container.addSubview(termView)
+        guard focus else { return }
         DispatchQueue.main.async {
             termView.window?.makeFirstResponder(termView)
         }

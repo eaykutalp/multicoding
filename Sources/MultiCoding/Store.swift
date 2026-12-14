@@ -14,6 +14,7 @@ final class Store: ObservableObject {
     @Published var grid = false
     @Published var diagnostics: [String] = []
     @Published var modes: [UUID: String] = [:]
+    var attachments: [UUID: [URL]] = [:]
     var drafts: [UUID: String] = [:]
     var terminalPIDs: [UUID: Int32] {
         terminals.compactMapValues { $0.process.shellPid > 0 ? $0.process.shellPid : nil }
@@ -151,6 +152,7 @@ final class Store: ObservableObject {
                 if !CodexManager.shared.isConnected(id) { $0.agentConnected = false }
             }
         }
+        CodexManager.shared.onPrompt = { [weak self] id, text in self?.nameFromPrompt(id, text) }
         CodexManager.shared.onThreadChange = { [weak self] id, thread in
             self?.updateTab(id) { $0.codexThreadID = thread }
             self?.save()
@@ -198,7 +200,7 @@ final class Store: ObservableObject {
     var selectedProvider: SessionProvider { selectedTab.map(provider(of:)) ?? .shell }
 
     var selectedGroup: TabGroup? {
-        selectedTabID.flatMap(group(containing:)) ?? groups.first
+        selectedTabID.flatMap(group(containing:)) ?? groups.first(where: { $0.id == focusProject }) ?? groups.first
     }
 
     var allTabs: [(tab: TabItem, group: TabGroup)] {
@@ -886,6 +888,13 @@ final class Store: ObservableObject {
 
     // MARK: Tabs
 
+    func nameFromPrompt(_ id: UUID, _ text: String) {
+        guard let current = tab(id), current.autoName, TabItem.isDefaultName(current.name),
+              let line = text.split(separator: "\n").first else { return }
+        let title = String(line.prefix(55)).trimmingCharacters(in: .whitespaces)
+        if !title.isEmpty { updateTab(id) { $0.name = title; $0.autoName = false } }
+    }
+
     func newTab(in groupID: UUID? = nil, command: String? = nil) {
         let command = command ?? ""
         guard let gi = groups.firstIndex(where: { $0.id == (groupID ?? selectedGroup?.id) }) ?? groups.indices.first else {
@@ -945,7 +954,7 @@ final class Store: ObservableObject {
             killTree(view)
             view.removeFromSuperview()
         }
-        drafts[id] = nil; modes[id] = nil
+        attachments[id] = nil; drafts[id] = nil; modes[id] = nil
         runtime[id] = nil
         Notifier.shared.clear(tabID: id)
         browsers.removeValue(forKey: id)?.close()
@@ -1092,7 +1101,7 @@ final class Store: ObservableObject {
     }
 
     func selectRelative(_ offset: Int) {
-        let tabs = allTabs.map(\.tab.id)
+        let tabs = allTabs.filter { !$0.tab.archived }.map(\.tab.id)
         guard !tabs.isEmpty else { return }
         let current = selectedTabID.flatMap(tabs.firstIndex(of:)) ?? 0
         selectedTabID = tabs[(current + offset + tabs.count) % tabs.count]

@@ -1,0 +1,93 @@
+import SwiftUI
+
+struct ChatCard: View {
+    let entry: ChatEntry
+    let agent: String
+    let edit: (String) -> Void
+    let diff: () -> Void
+
+    var body: some View {
+        switch entry.kind {
+        case .user, .assistant:
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Image(systemName: entry.kind == .user ? "person.circle" : "sparkles")
+                    Text(entry.kind == .user ? "You" : agent).font(.callout.weight(.semibold))
+                    Spacer()
+                    if entry.kind == .user {
+                        Button { edit(entry.text) } label: { Image(systemName: "pencil") }.help("Edit as a new message")
+                    }
+                    copy(entry.text)
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                let sections = entry.text.components(separatedBy: "\u{60}\u{60}\u{60}")
+                ForEach(sections.indices, id: \.self) { index in
+                    if index % 2 == 1 {
+                        let parts = sections[index].split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+                        let source = String(parts.last ?? "")
+                        VStack(alignment: .leading) {
+                            HStack {
+                                Text(parts.count > 1 ? String(parts[0]) : "Code").font(.caption)
+                                Spacer()
+                                copy(source)
+                            }
+                            ScrollView(.horizontal) {
+                                Text(Self.highlight(source)).font(.system(.body, design: .monospaced))
+                            }
+                        }.padding(12).background(.black.opacity(0.13), in: RoundedRectangle(cornerRadius: 9))
+                    } else {
+                        let raw = sections[index].trimmingCharacters(in: .newlines)
+                        if !raw.isEmpty {
+                            Text(Self.markdown(raw)).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .padding(14).textSelection(.enabled)
+            .background(entry.kind == .user ? Color.accentColor.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
+        case .changes, .command, .output:
+            DisclosureGroup {
+                ScrollView([.horizontal, .vertical]) {
+                    Text(verbatim: entry.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                }.frame(maxHeight: 240)
+                if entry.kind == .changes { Button("Review line changes", action: diff) }
+            } label: {
+                HStack {
+                    Image(systemName: entry.kind == .changes ? "doc.badge.gearshape" : "terminal")
+                    Text(verbatim: String(entry.text.prefix(140))).lineLimit(1).font(.callout.monospaced())
+                    Spacer()
+                    copy(entry.text)
+                }
+            }.padding(10).background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func copy(_ value: String) -> some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+        } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).help("Copy")
+    }
+
+    static func markdown(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
+
+    static func highlight(_ code: String) -> AttributedString {
+        guard code.utf8.count < 50000 else { return AttributedString(code) }
+        let pattern = #""[^"\n]*"|//[^\n]*|\b(func|let|var|const|return|if|else|for|while|class|struct|guard|import|async|await|def|function|true|false|null|nil|[0-9]+)\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return AttributedString(code) }
+        var result = AttributedString()
+        var start = code.startIndex
+        for match in regex.matches(in: code, range: NSRange(code.startIndex..., in: code)) {
+            guard let range = Range(match.range, in: code) else { continue }
+            result += AttributedString(String(code[start..<range.lowerBound]))
+            let token = String(code[range])
+            var part = AttributedString(token)
+            part.foregroundColor = token.hasPrefix("//") ? Color.secondary : token.hasPrefix("\"") ? Color.green : Color.purple
+            result += part
+            start = range.upperBound
+        }
+        result += AttributedString(String(code[start...]))
+        return result
+    }
+}

@@ -66,6 +66,46 @@ final class CodexManager: ObservableObject {
     private var retiring: [UUID: Task<Void, Error>] = [:]
     private var draining: [String: (UUID, Task<Void, Error>)] = [:]
 
+    private var observers: [UUID: Conversation] = [:]
+    var onPrompt: ((UUID, String) -> Void)?
+
+    func observe(_ feed: Conversation, tab: UUID) { observers[tab] = feed }
+    func detachFeed(_ feed: Conversation, tab: UUID) {
+        if observers[tab] === feed { observers[tab] = nil }
+    }
+
+    func history(_ feed: Conversation, tab: UUID, expected: String) async {
+        guard !feed.loading, let connection = connections[tab], threads[tab] == expected else { return }
+        feed.loading = true
+        defer { feed.loading = false }
+        do {
+            var params: [String: Any] = ["threadId": expected, "limit": 50, "sortDirection": "desc"]
+            if let cursor = feed.cursor { params["cursor"] = cursor }
+            let page = try await connection.request("thread/items/list", params: params)
+            guard connections[tab] === connection, threads[tab] == expected, observers[tab] === feed else { return }
+            let data = page["data"] as? [[String: Any]] ?? []
+            let items = data.compactMap { ($0["item"] as? [String: Any]).flatMap(ChatEntry.codex) }
+            feed.prepend(Array(items.reversed()))
+            feed.cursor = page["nextCursor"] as? String
+            feed.loaded = true
+            feed.issue = nil
+        } catch { feed.issue = error.localizedDescription }
+    }
+
+    func send(_ text: String, files: [URL], tab: UUID, expected: String) async throws {
+        guard let connection = connections[tab], threads[tab] == expected, connection.isReady,
+              turns[expected] == nil, approval(for: tab) == nil else { throw CodexError.server("Wait for Codex to be ready.") }
+        var input = [[String: String]]()
+        var prompt = text
+        for file in files {
+            if ["png", "jpg", "jpeg", "webp", "gif"].contains(file.pathExtension.lowercased()) {
+                input.append(["type": "localImage", "path": file.path])
+            } else { prompt += "\n" + file.path }
+        }
+        if !prompt.isEmpty { input.insert(["type": "text", "text": prompt], at: 0) }
+        _ = try await connection.request("turn/start", params: ["threadId": expected, "input": input])
+    }
+
     init() {}
 
     func register(tabID: UUID, threadID: String) { threads[tabID] = threadID }
@@ -403,6 +443,11 @@ final class CodexManager: ObservableObject {
               let params = message["params"] as? [String: Any] else { return }
         let thread = params["threadId"] as? String
         if let thread, threads[owner] != thread, agentOwners[thread] != owner { return }
+        if let thread, threads[owner] == thread {
+            observers[owner]?.event(method, params)
+            if method == "item/completed", let item = params["item"] as? [String: Any],
+               let entry = ChatEntry.codex(item), entry.kind == .user { onPrompt?(owner, entry.text) }
+        }
         if let approval = CodexApproval(message: message), completedTurns[approval.threadID] != approval.turnID,
            turns[approval.threadID] == approval.turnID || (turns[approval.threadID] == nil && [.working, .blocked].contains(status[approval.threadID]?.state)) {
             turns[approval.threadID] = approval.turnID
