@@ -200,6 +200,7 @@ struct GroupEditSheet: View {
     @State private var useWorktrees = false
     @State private var skipAgentPermissionPrompts = false
     @State private var worktreeSetup = ""
+    @State private var models: [String: String] = [:]
 
     var body: some View {
         Form {
@@ -208,6 +209,10 @@ struct GroupEditSheet: View {
             HStack {
                 TextField("Folder", text: $directory, prompt: Text("~"))
                 Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
+            }
+            ForEach([SessionProvider.codex, .claude, .gemini]) { provider in
+                TextField(provider.label + " model", text: Binding(get: { models[provider.rawValue] ?? "" },
+                    set: { models[provider.rawValue] = $0.trimmingCharacters(in: .whitespacesAndNewlines) }), prompt: Text("CLI default"))
             }
             Toggle("Give new sessions their own Git worktree", isOn: $useWorktrees)
             Toggle("Skip permission prompts for all agents", isOn: $skipAgentPermissionPrompts)
@@ -234,6 +239,7 @@ struct GroupEditSheet: View {
             directory = group.directory ?? ""
             useWorktrees = group.useWorktrees
             skipAgentPermissionPrompts = group.skipAgentPermissionPrompts
+            models = group.models
             worktreeSetup = group.worktreeSetup
         }
     }
@@ -244,6 +250,7 @@ struct GroupEditSheet: View {
             group.directory = directory.isEmpty ? nil : directory
             group.useWorktrees = useWorktrees
             group.skipAgentPermissionPrompts = skipAgentPermissionPrompts
+            group.models = models
             group.worktreeSetup = worktreeSetup.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         dismiss()
@@ -278,6 +285,7 @@ struct RecentSessionsSheet: View {
 
     private var openIDs: Set<String> {
         Set(store.allTabs.compactMap { entry in
+            guard store.runtime[entry.tab.id]?.live == true else { return nil }
             switch store.provider(of: entry.tab) {
             case .claude: return "claude:" + entry.tab.claudeSessionID.uuidString.lowercased()
             case .codex: return entry.tab.codexThreadID.map { "codex:" + $0 }

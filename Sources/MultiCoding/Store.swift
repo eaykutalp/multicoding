@@ -10,6 +10,18 @@ extension UUID: Identifiable {
 final class Store: ObservableObject {
     static let shared = Store()
 
+    @Published var focusProject: UUID?
+    @Published var grid = false
+    @Published var diagnostics: [String] = []
+    @Published var modes: [UUID: String] = [:]
+    var drafts: [UUID: String] = [:]
+    var terminalPIDs: [UUID: Int32] {
+        terminals.compactMapValues { $0.process.shellPid > 0 ? $0.process.shellPid : nil }
+    }
+    func log(_ id: UUID, _ detail: String) {
+        diagnostics.insert(Date().formatted(date: .omitted, time: .standard) + "  " + (tab(id)?.name ?? "Session") + " · " + detail, at: 0)
+        diagnostics = Array(diagnostics.prefix(100))
+    }
     @Published var groups: [TabGroup]
     @Published var selectedTabID: UUID? {
         didSet {
@@ -20,8 +32,11 @@ final class Store: ObservableObject {
                    self?.runtime[previous]?.statusState == .blocked {
                     self?.requestAttention(previous)
                 }
-                self?.clearAttention(id)
-                self?.refreshBusy(id)
+                guard let self, self.selectedTabID == id else { return }
+                if let group = self.group(containing: id), self.focusProject != nil { self.focusProject = group.id }
+                self.updateTab(id) { $0.lastOpened = Date() }
+                self.clearAttention(id)
+                self.refreshBusy(id)
             }
         }
     }
@@ -201,11 +216,11 @@ final class Store: ObservableObject {
         if let view = terminals[tabID] { return view }
         guard let loc = location(of: tabID) else { return nil }
         return makeTerminal(tab: groups[loc.group].tabs[loc.tab], group: groups[loc.group],
-                            command: UserDefaults.standard.bool(forKey: Prefs.autoResume) ? nil : "")
+                            command: UserDefaults.standard.bool(forKey: Prefs.autoResume) && !groups[loc.group].tabs[loc.tab].archived ? nil : "")
     }
 
     private func startAllSessions() {
-        let all = allTabs
+        let all = allTabs.filter { !$0.tab.archived }
         let ordered = all.filter { $0.tab.id == selectedTabID } + all.filter { $0.tab.id != selectedTabID }
         var delay: TimeInterval = 0
         for entry in ordered {
@@ -214,7 +229,7 @@ final class Store: ObservableObject {
                 guard let self, self.terminals[id] == nil, let loc = self.location(of: id) else { return }
                 _ = self.makeTerminal(tab: self.groups[loc.group].tabs[loc.tab], group: self.groups[loc.group])
             }
-            delay += 0.25
+            delay += 0.65
         }
     }
 
@@ -273,7 +288,7 @@ final class Store: ObservableObject {
         )
         update(tab.id) {
             $0.provider = provider; $0.agentConnected = false
-            $0.exited = false; $0.cwd = dir; $0.title = ""
+            $0.connecting = false; $0.busy = false; $0.exited = false; $0.cwd = dir; $0.title = ""
             $0.statusState = nil; $0.statusKind = nil; $0.statusDetail = nil; $0.statusChildren = []
         }
         if provider == .gemini { updateTab(tab.id) { $0.antigravityStarted = true } }
@@ -284,6 +299,9 @@ final class Store: ObservableObject {
         // A tab without a project folder (or whose folder is gone) opens in the home folder;
         // there the agent waits until the user starts it.
         if command == nil, !provider.startsAutomatically(in: dir, home: home) {
+            if provider == .codex {
+                update(tab.id) { $0.statusState = .error; $0.statusDetail = "Choose a valid project folder before continuing." }
+            }
             Notices.shared.post("\(provider.label) didn't start in \(tab.name)",
                                 detail: "The session has no project folder, so it opened in your home folder. Set one with Edit Session… or Edit Project…, or start \(provider.label) yourself.",
                                 isError: true)
@@ -296,7 +314,8 @@ final class Store: ObservableObject {
             let token = UUID()
             pendingCommands[tab.id] = token
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                if self?.pendingCommands[tab.id] == token { self?.pendingCommands[tab.id] = nil }
+                guard self?.pendingCommands[tab.id] == token, self?.terminals[tab.id] === view else { return }
+                self?.pendingCommands[tab.id] = nil
                 view.send(txt: command + "\n")
             }
         }
@@ -304,31 +323,68 @@ final class Store: ObservableObject {
 
     private func startCodex(_ view: TermView, tab: TabItem, cwd: String, skipPermissionPrompts: Bool) {
         guard codexStarts[tab.id] == nil else { return }
-        update(tab.id) { $0.busy = true; $0.statusState = .working; $0.statusDetail = "Connecting to Codex…" }
+        update(tab.id) { $0.connecting = true; $0.busy = true; $0.statusState = .working; $0.statusDetail = "Connecting to Codex…" }
         codexStarts[tab.id] = Task { [weak self, weak view] in
             defer {
                 if let self, let view, self.terminals[tab.id] === view { self.codexStarts[tab.id] = nil }
             }
             do {
-                let launch = try await CodexManager.shared.prepare(tabID: tab.id, threadID: tab.codexThreadID,
+                let model = self?.group(containing: tab.id)?.models["codex"]
+                func prepare() async throws -> (threadID: String, command: String) {
+                    try await CodexManager.shared.prepare(tabID: tab.id, threadID: tab.codexThreadID,
                                                                   cwd: cwd, name: tab.name,
-                                                                  skipPermissionPrompts: skipPermissionPrompts)
+                                                                  skipPermissionPrompts: skipPermissionPrompts, model: model)
+                }
+                let launch: (threadID: String, command: String)
+                do { launch = try await prepare() }
+                catch {
+                    // Never replay a new thread/start after an ambiguous timeout.
+                    guard tab.codexThreadID != nil, let failure = error as? CodexError else { throw error }
+                    switch failure {
+                    case .timeout, .disconnected, .unavailable:
+                        self?.log(tab.id, "Retrying saved conversation")
+                        try await Task.sleep(for: .seconds(1))
+                        try Task.checkCancellation()
+                        launch = try await prepare()
+                    case .server: throw error
+                    }
+                }
                 try Task.checkCancellation()
                 guard let self, let view, self.terminals[tab.id] === view else { return }
                 self.updateTab(tab.id) { $0.codexThreadID = launch.threadID }
                 self.save()
-                self.update(tab.id) { $0.agentConnected = true; $0.busy = false }
                 let setup = self.codexSetup.removeValue(forKey: tab.id)
                 view.send(txt: (setup.map { Self.afterSetup($0, launch.command) } ?? launch.command) + "\n")
+                var stable = 0
+                for _ in 0..<(setup == nil ? 100 : 1200) {
+                    try await Task.sleep(for: .milliseconds(150))
+                    guard self.terminals[tab.id] === view else { return }
+                    guard CodexManager.shared.isConnected(tab.id) else { throw CodexError.disconnected }
+                    if Self.hasChildProcess(of: view.process.shellPid) && self.acceptsBracketedPaste(tab.id) {
+                        stable += 1
+                        if stable >= 2 { break }
+                    } else { stable = 0 }
+                }
+                guard stable >= 2 else { throw CodexError.server("Codex terminal did not become ready. Check the terminal before retrying.") }
+                self.update(tab.id) {
+                    $0.connecting = false
+                    $0.agentConnected = true
+                    if $0.statusDetail == "Connecting to Codex…" { $0.statusDetail = nil; $0.statusState = .idle }
+                    $0.busy = $0.statusState == .working || $0.statusState == .blocked
+                }
+                self.log(tab.id, "Connected")
             } catch {
                 guard !Task.isCancelled, let self, let view, self.terminals[tab.id] === view else { return }
-                self.update(tab.id) { $0.busy = false; $0.statusState = .error; $0.statusDetail = error.localizedDescription }
+                self.log(tab.id, error.localizedDescription)
+                self.update(tab.id) { $0.connecting = false; $0.agentConnected = false; $0.busy = false; $0.statusState = .error; $0.statusDetail = error.localizedDescription }
             }
         }
     }
 
     private func closeCodex(_ id: UUID) {
+        pendingCommands[id] = nil
         codexStarts.removeValue(forKey: id)?.cancel()
+        if runtime[id]?.connecting == true { update(id) { $0.connecting = false } }
         CodexManager.shared.close(id)
     }
 
@@ -542,7 +598,7 @@ final class Store: ObservableObject {
 
     /// Starts the selected provider in an idle shell or resumes its exact saved chat.
     func start(_ id: UUID) {
-        guard let loc = location(of: id), pendingCommands[id] == nil, !codexStopping.contains(id) else { return }
+        guard let loc = location(of: id), codexStarts[id] == nil, pendingCommands[id] == nil, !codexStopping.contains(id) else { return }
         // Play on a background row should also bring that session's terminal into view.
         selectedTabID = id
         let tab = groups[loc.group].tabs[loc.tab]
@@ -595,7 +651,8 @@ final class Store: ObservableObject {
             let command = raw == "gemini" ? "agy" : raw
             let resumed = if let id = tab.antigravityConversationID, command == "agy" { "agy --conversation \(id)" } else { command }
             // Never guess the workspace's latest conversation when a tab has no ID.
-            return Self.withPermissionBypass(resumed, provider: .gemini, enabled: group.skipAgentPermissionPrompts)
+            let model = group.models["gemini"] ?? ""
+            return Self.withPermissionBypass(model.isEmpty ? resumed : resumed + " --model " + Git.quote(model), provider: .gemini, enabled: group.skipAgentPermissionPrompts)
         }
         if tab.resolvedProvider(in: group) == .codex, raw == "codex",
            let threadID = tab.codexThreadID {
@@ -604,7 +661,8 @@ final class Store: ObservableObject {
         }
         guard tab.resolvedProvider(in: group) == .claude else { return raw }
         let session = tab.claudeSessionID.uuidString.lowercased()
-        let command = SessionProvider.claudeCommand(raw, sessionID: tab.claudeSessionID, conversationExists: Self.claudeSessionExists(session))
+        var command = SessionProvider.claudeCommand(raw, sessionID: tab.claudeSessionID, conversationExists: Self.claudeSessionExists(session))
+        if let model = group.models["claude"], !model.isEmpty { command += " --model " + Git.quote(model) }
         return Self.withPermissionBypass(command, provider: .claude, enabled: group.skipAgentPermissionPrompts)
     }
 
@@ -688,7 +746,10 @@ final class Store: ObservableObject {
 
     func openCodexSession(_ recent: CodexConversation) {
         if let existing = allTabs.first(where: { $0.tab.codexThreadID == recent.id && provider(of: $0.tab) == .codex }) {
-            selectedTabID = existing.tab.id
+            reveal(existing.tab.id)
+            if existing.tab.archived { updateTab(existing.tab.id) { $0.archived = false } }
+            refreshBusy(existing.tab.id)
+            if runtime[existing.tab.id]?.live != true { start(existing.tab.id) }
             return
         }
         let groupID: UUID
@@ -732,7 +793,8 @@ final class Store: ObservableObject {
         case .directory(let dir):
             update(id) { $0.cwd = dir }
         case .exited:
-            update(id) { $0.exited = true; $0.statusState = nil; $0.statusKind = nil; $0.statusChildren = []; $0.busy = false }
+            closeCodex(id)
+            update(id) { $0.agentConnected = false; $0.exited = true; $0.statusState = nil; $0.statusKind = nil; $0.statusChildren = []; $0.busy = false }
         case .openPath(let path):
             previewRequest = path
         case .status(let state, let kind, let message, let children):
@@ -883,6 +945,7 @@ final class Store: ObservableObject {
             killTree(view)
             view.removeFromSuperview()
         }
+        drafts[id] = nil; modes[id] = nil
         runtime[id] = nil
         Notifier.shared.clear(tabID: id)
         browsers.removeValue(forKey: id)?.close()
