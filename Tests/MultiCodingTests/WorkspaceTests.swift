@@ -74,8 +74,30 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertNil(ChatEntry.codex(["id": "internal", "type": "reasoning"]))
     }
 
+    func testIncrementalAntigravityTranscript() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let id = UUID()
+        let dir = home.appendingPathComponent(".gemini/antigravity-cli/brain/" + id.uuidString.lowercased() + "/.system_generated/logs")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = dir.appendingPathComponent("transcript.jsonl")
+        let question = #"{"type":"USER_INPUT","content":"Question"}"#
+        let answer = #"{"type":"PLANNER_RESPONSE","content":"Reply","thinking":"private","input_tokens":5,"output_tokens":3,"tool_calls":[{"name":"run","args":{"CommandLine":"pwd"}}]}"#
+        let reader = LocalChatReader()
+        try (question + "\n" + String(answer.prefix(10))).write(to: file, atomically: true, encoding: .utf8)
+        let first = await reader.read(id, antigravity: true, home: home.path)
+        XCTAssertEqual(first.map(\.text), ["Question"])
+        try (question + "\n" + answer + "\n").write(to: file, atomically: true, encoding: .utf8)
+        let next = await reader.read(id, antigravity: true, home: home.path)
+        XCTAssertEqual(next.map(\.text), ["Question", "Reply", "run pwd"])
+        let again = await reader.read(id, antigravity: true, home: home.path)
+        XCTAssertEqual(next, again)
+    }
+
     func testResourceIsolation() {
         let sample = ProcessSample("10 1 1.0 1024 zsh\n11 10 5.0 2048 /bin/claude\n12 11 0.5 1024 git\n13 1 80.0 90000 unrelated")
+        XCTAssertTrue(sample.hasAgent(.claude, below: 10))
+        XCTAssertFalse(sample.hasAgent(.codex, below: 10))
         XCTAssertEqual(sample.children(10).map(\.pid), [11, 12])
         XCTAssertTrue(sample.summary(10).contains("3 MB"))
         XCTAssertTrue(sample.children(0).isEmpty)

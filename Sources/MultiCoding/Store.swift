@@ -363,12 +363,18 @@ final class Store: ObservableObject {
                     try await Task.sleep(for: .milliseconds(150))
                     guard self.terminals[tab.id] === view else { return }
                     guard CodexManager.shared.isConnected(tab.id) else { throw CodexError.disconnected }
-                    if Self.hasChildProcess(of: view.process.shellPid) && self.acceptsBracketedPaste(tab.id) {
+                    if self.acceptsBracketedPaste(tab.id) && Self.hasChildProcess(of: view.process.shellPid) {
                         stable += 1
-                        if stable >= 2 { break }
+                        if stable >= 2 {
+                            let sample = await Task.detached(priority: .userInitiated) { ProcessSample.capture() }.value
+                            try Task.checkCancellation()
+                            guard self.terminals[tab.id] === view else { return }
+                            if sample.hasAgent(.codex, below: view.process.shellPid) { break }
+                            stable = 0
+                        }
                     } else { stable = 0 }
                 }
-                guard stable >= 2 else { throw CodexError.server("Codex terminal did not become ready. Check the terminal before retrying.") }
+                guard stable >= 2, CodexManager.shared.isConnected(tab.id) else { throw CodexError.server("Codex terminal did not become ready. Check the terminal before retrying.") }
                 self.update(tab.id) {
                     $0.connecting = false
                     $0.agentConnected = true
@@ -457,6 +463,7 @@ final class Store: ObservableObject {
     /// Interrupts whatever runs in the shell, like Ctrl-C. Sent twice because Claude Code
     /// asks for a second Ctrl-C to exit. The shell itself stays at its prompt.
     func stop(_ id: UUID) {
+        if runtime[id]?.connecting == true { kill(id); return }
         if runtime[id]?.provider == .codex {
             guard let view = terminals[id], !(runtime[id]?.exited ?? true),
                   codexStarts[id] == nil, codexStopping.insert(id).inserted else { return }
@@ -615,6 +622,13 @@ final class Store: ObservableObject {
         // The Codex App Server token is injected into the shell when its terminal is
         // created. After Stop closes that server, Play must create a fresh shell too;
         // reusing the old shell would send the stale token and get HTTP 401.
+        if tab.resolvedProvider(in: groups[loc.group]) == .codex,
+           runtime[id]?.statusState == .error && runtime[id]?.agentConnected != true,
+           let view = terminals[id], Self.hasChildProcess(of: view.process.shellPid) {
+            modes[id] = SessionLayout.terminal.rawValue
+            Notices.shared.post("Terminal is still active", detail: "Inspect the running process or choose Restart Session to replace it.", isError: true)
+            return
+        }
         if tab.resolvedProvider(in: groups[loc.group]) == .codex,
            !CodexManager.shared.isConnected(id) {
             restart(id)

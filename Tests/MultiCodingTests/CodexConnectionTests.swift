@@ -59,6 +59,9 @@ final class CodexConnectionTests: XCTestCase {
         let connection = CodexConnection(environment: env)
         defer { connection.close() }
         try await connection.connect()
+        let snapshot = ProcessSample.capture()
+        XCTAssertTrue(snapshot.hasAgent(.codex, below: ProcessInfo.processInfo.processIdentifier),
+                      "The CLI process must be detectable before the UI can mark a terminal as connected")
         let one = try await connection.request("thread/start", params: ["cwd": folder.path])
         let first = try XCTUnwrap((one["thread"] as? [String: Any])?["id"] as? String)
         _ = try await connection.request("thread/name/set", params: ["threadId": first, "name": "MultiCoding integration test"])

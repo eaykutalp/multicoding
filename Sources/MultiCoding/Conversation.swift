@@ -25,9 +25,36 @@ struct ChatEntry: Identifiable, Equatable {
         }
     }
 
+    static func antigravity(_ row: [String: Any]) -> [Self] {
+        let id = UUID().uuidString
+        let text = row["content"] as? String ?? ""
+        switch row["type"] as? String {
+        case "USER_INPUT": return text.isEmpty ? [] : [Self(id: id, kind: .user, text: text)]
+        case "PLANNER_RESPONSE":
+            var entries = text.isEmpty ? [] : [Self(id: id, kind: .assistant, text: text)]
+            for tool in row["tool_calls"] as? [[String: Any]] ?? [] {
+                let args = tool["args"] as? [String: Any] ?? [:]
+                let label = tool["name"] as? String ?? "Tool"
+                let path = (args["TargetFile"] ?? args["file_path"]) as? String
+                let command = (args["CommandLine"] ?? args["command"]) as? String
+                entries.append(Self(id: UUID().uuidString, kind: path == nil ? .command : .changes,
+                                    text: label + " " + (path ?? command ?? "")))
+            }
+            return entries
+        case "GENERIC":
+            let output = row["error"] as? String ?? text
+            return output.isEmpty ? [] : [Self(id: id, kind: .output, text: String(output.prefix(24000)))]
+        default: return []
+        }
+    }
+
     static func claude(_ data: Data) -> [Self] {
-        guard let row = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              row["isMeta"] as? Bool != true, let message = row["message"] as? [String: Any],
+        guard let row = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return claudeRecord(row)
+    }
+
+    static func claudeRecord(_ row: [String: Any]) -> [Self] {
+        guard row["isMeta"] as? Bool != true, let message = row["message"] as? [String: Any],
               let role = row["type"] as? String, role == "user" || role == "assistant" else { return [] }
         let key = row["uuid"] as? String ?? UUID().uuidString
         let kind: Kind = role == "user" ? .user : .assistant
@@ -50,15 +77,20 @@ struct ChatEntry: Identifiable, Equatable {
     }
 }
 
-actor ClaudeReader {
+actor LocalChatReader {
+    private(set) var usage = ""
     private var file: URL?
     private var offset: UInt64 = 0
     private var partial = Data()
     private var rows: [ChatEntry] = []
 
-    func read(_ session: UUID) -> [ChatEntry] {
-        if file == nil {
-            let root = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/projects")
+    func read(_ session: UUID, antigravity: Bool = false, home: String = NSHomeDirectory()) -> [ChatEntry] {
+        if file == nil && antigravity {
+            file = URL(fileURLWithPath: home + "/.gemini/antigravity-cli/brain/")
+                .appendingPathComponent(session.uuidString.lowercased())
+                .appendingPathComponent(".system_generated/logs/transcript.jsonl")
+        } else if file == nil {
+            let root = URL(fileURLWithPath: home + "/.claude/projects")
             let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
             file = folders.map { $0.appendingPathComponent(session.uuidString.lowercased() + ".jsonl") }
                 .first { FileManager.default.fileExists(atPath: $0.path) }
@@ -76,7 +108,13 @@ actor ClaudeReader {
             partial.append(chunk)
             let lines = partial.split(separator: 10, omittingEmptySubsequences: false)
             for line in lines.dropLast().dropFirst(skip ? 1 : 0) {
-                rows.append(contentsOf: ChatEntry.claude(Data(line)))
+                guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
+                let message = row["message"] as? [String: Any]
+                let counters = antigravity ? row : (message?["usage"] as? [String: Any] ?? [:])
+                if let input = counters["input_tokens"] as? Int, let output = counters["output_tokens"] as? Int {
+                    usage = "\(input.formatted()) in · \(output.formatted()) out"
+                }
+                rows.append(contentsOf: antigravity ? ChatEntry.antigravity(row) : ChatEntry.claudeRecord(row))
             }
             partial = Data(lines.last ?? Data())
             if partial.count > 4_000_000 { partial = Data() }

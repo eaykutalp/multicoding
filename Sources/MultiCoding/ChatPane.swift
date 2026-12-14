@@ -164,7 +164,7 @@ struct ChatPane: View {
                 await CodexManager.shared.history(feed, tab: tab.id, expected: thread)
             }
         }
-        let reader = ClaudeReader()
+        let reader = LocalChatReader()
         var tick = 0
         while !Task.isCancelled {
             if tick % 5 == 0 {
@@ -176,13 +176,30 @@ struct ChatPane: View {
             }
             if provider == .claude {
                 let rows = await reader.read(tab.claudeSessionID)
-                if !Task.isCancelled && rows != feed.entries { feed.entries = rows }
+                feed.usage = await reader.usage
+                if !Task.isCancelled && rows != feed.entries {
+                    feed.entries = rows
+                    if let first = rows.first(where: { $0.kind == .user }) { store.nameFromPrompt(tab.id, first.text) }
+                }
             } else if provider == .gemini {
-                let output = String(terminal.liveText().trimmingCharacters(in: .whitespacesAndNewlines).suffix(18000))
-                if !output.isEmpty && feed.entries.last?.text != output {
-                    let value = ChatEntry(id: "live", kind: .assistant, text: output)
-                    if feed.entries.last?.id == "live" { feed.entries.removeLast() }
-                    feed.entries.append(value)
+                var rows: [ChatEntry] = []
+                if let id = tab.antigravityConversationID.flatMap(UUID.init(uuidString:)) {
+                    rows = await reader.read(id, antigravity: true)
+                    guard !Task.isCancelled else { return }
+                    feed.usage = await reader.usage
+                }
+                if !rows.isEmpty {
+                    if feed.entries != rows {
+                        feed.entries = rows
+                        if let first = rows.first(where: { $0.kind == .user }) { store.nameFromPrompt(tab.id, first.text) }
+                    }
+                } else {
+                    let output = String(terminal.liveText().trimmingCharacters(in: .whitespacesAndNewlines).suffix(18000))
+                    if !output.isEmpty && feed.entries.last?.text != output {
+                        let value = ChatEntry(id: "live", kind: .assistant, text: output)
+                        if feed.entries.last?.id == "live" { feed.entries.removeLast() }
+                        feed.entries.append(value)
+                    }
                 }
             }
             tick += 1
@@ -191,9 +208,7 @@ struct ChatPane: View {
     }
 
     private func isInteractive(_ sample: ProcessSample) -> Bool {
-        let name = provider.command
-        // Only send to an agent launched by this tab, never to a shell prompt.
-        return sample.children(terminal.process.shellPid).contains { $0.name == name || $0.name.hasPrefix(name + "-") }
+        sample.hasAgent(provider, below: terminal.process.shellPid)
             && store.acceptsBracketedPaste(tab.id)
     }
 
@@ -223,8 +238,8 @@ struct ChatPane: View {
                         throw CodexError.server("Check the pasted message in the terminal.")
                     }
                     terminal.send(txt: "\r")
-                    if provider == .gemini {
-                        if feed.entries.last?.id == "live" { feed.entries[feed.entries.count - 1] = ChatEntry(id: UUID().uuidString, kind: .assistant, text: feed.entries.last?.text ?? "") }
+                    if provider == .gemini, let last = feed.entries.last, last.id == "live" {
+                        feed.entries[feed.entries.count - 1] = ChatEntry(id: UUID().uuidString, kind: .assistant, text: last.text)
                         feed.entries.append(ChatEntry(id: UUID().uuidString, kind: .user, text: value))
                     }
                 }

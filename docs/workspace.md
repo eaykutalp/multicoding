@@ -12,7 +12,7 @@ Terminal View is the initial default. Changing layouts keeps the terminal proces
 
 - Codex reads structured items in pages of 50 and receives updates from the existing app-server. Live replies, command output, changes, approval and interrupt actions use the selected thread. Context figures appear when the server reports them.
 - Claude Code reads completed messages and tool records incrementally from the pinned local JSONL file. The initial read is bounded to 4 MB and the view keeps up to 300 entries. Partial text may only appear after Claude writes a record.
-- Antigravity uses the interactive CLI's live screen. It may include terminal decorations and does not give an independent structured message history. Use Terminal View for CLI-specific interactions.
+- Antigravity reads supported JSONL records from the exact conversation folder. When that log is absent or unrecognized, the view mirrors the live terminal and may include CLI decorations. Use Terminal View for CLI-specific interactions.
 - Claude and Antigravity require a recognized interactive process and bracketed paste for the composer. If input is unavailable use the terminal. Keep the CLI input empty when sending from Chat.
 - Editing a previous user message copies it to the composer for a new turn. Drafts and pending file references are kept in memory per tab. Drag local files or use the attachment button. Review file diffs in the Changes panel.
 - Recent Conversations searches titles, previews and folders across up to 300 recent items per provider. In-chat search filters loaded content. Provider-side history and account limits remain controlled by the installed CLIs.

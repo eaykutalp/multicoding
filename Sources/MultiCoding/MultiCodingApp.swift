@@ -49,7 +49,8 @@ enum Prefs {
 
     static let all = [confirmQuit, showFolderPath, sidebarWidth, usageInterval, theme, autoResume, showFiles, filesByDate,
                       filesBrowserCollapsed, previewWrapLines, panelTab, fontFamily, fontSize,
-                      notifyNeedsYou, notifyDone, notifyPrograms, notifyStyle, notifySound, welcomed]
+                      notifyNeedsYou, notifyDone, notifyPrograms, notifyStyle, notifySound, welcomed,
+                      "defaultLayout", "lastLayout", "promptTemplates", "jumpKey", "gridKey"]
 
     /// A beta build (./build.sh --beta) starts out with the release app's settings, such as
     /// the theme and font, instead of the defaults. Only on its first launch.

@@ -33,7 +33,7 @@ struct SessionSurface: View {
     }
     private var chat: some View {
         ChatPane(tab: tab, terminal: terminal, provider: provider)
-            .id(tab.id.uuidString + (tab.codexThreadID ?? tab.claudeSessionID.uuidString) + String(terminal.process.shellPid))
+            .id(tab.id.uuidString + (tab.codexThreadID ?? tab.antigravityConversationID ?? tab.claudeSessionID.uuidString) + String(terminal.process.shellPid))
     }
 
     var body: some View {
@@ -51,7 +51,10 @@ struct SessionSurface: View {
                         }
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     Spacer()
-                    if runtime.connecting { ProgressView().controlSize(.small) }
+                    if runtime.connecting {
+                        ProgressView().controlSize(.small)
+                        Button("Cancel") { store.stop(tab.id) }.controlSize(.small)
+                    }
                     Text(runtime.phase).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     if !runtime.live && runtime.statusState != .error {
                         Button("Start") { store.start(tab.id) }.controlSize(.small)

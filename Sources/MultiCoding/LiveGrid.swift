@@ -42,6 +42,11 @@ struct ProcessSample {
         return result
     }
 
+    func hasAgent(_ agent: SessionProvider, below pid: Int32) -> Bool {
+        guard [.codex, .claude, .gemini].contains(agent) else { return false }
+        return children(pid).contains { $0.name == agent.command || $0.name.hasPrefix(agent.command + "-") }
+    }
+
     func summary(_ pid: Int32) -> String {
         let tree = children(pid)
         guard !tree.isEmpty else { return "" }
