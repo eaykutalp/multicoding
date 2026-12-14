@@ -20,7 +20,7 @@ struct MultiCodingApp: App {
         .windowStyle(.titleBar)
         .commands { AppCommands(store: store) }
 
-        Settings { SettingsView() }
+        Settings { SettingsView().environmentObject(store) }
     }
 }
 
@@ -81,6 +81,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            WorkspaceSettings()
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
                     ForEach(Theme.allCases) { Text($0.label).tag($0.rawValue) }
@@ -133,7 +134,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: 510, height: 610)
     }
 }
 
@@ -192,8 +193,10 @@ struct ContentView: View {
                     SessionHeader(theme: theme, showFiles: $showFiles)
                     // Over the terminal, so a notice doesn't resize the session.
                     ZStack(alignment: .top) {
-                        if let id = store.selectedTabID, let term = store.terminal(for: id) {
-                            TerminalHost(termView: term, theme: theme)
+                        if store.grid {
+                            LiveGrid(theme: theme)
+                        } else if let tab = store.selectedTab, let term = store.terminal(for: tab.id) {
+                            SessionSurface(tab: tab, terminal: term, theme: theme)
                         } else {
                             ContentUnavailableView("No session", systemImage: "terminal", description: Text("Press ⌘T to start one."))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -272,7 +275,8 @@ struct SessionHeader: View {
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
-                if rt.busy {
+                if rt.connecting { ProgressView().controlSize(.mini) }
+                else if rt.busy {
                     Button { store.stop(tab.id) } label: { Image(systemName: "stop.fill") }
                         .help("Interrupt (Ctrl-C)")
                 } else if !rt.agentConnected {
@@ -297,6 +301,8 @@ struct SessionHeader: View {
 }
 
 struct AppCommands: Commands {
+    @AppStorage("jumpKey") private var jumpKey = "k"
+    @AppStorage("gridKey") private var gridKey = "g"
     @ObservedObject var store: Store
 
     var body: some Commands {
@@ -354,7 +360,8 @@ struct AppCommands: Commands {
             Button("Start or Continue Session") { if let id = store.selectedTabID { store.start(id) } }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
             Divider()
-            Button("Jump to Session…") { store.showQuickSwitcher = true }.keyboardShortcut("k")
+            Button("Jump to Session…") { store.showQuickSwitcher = true }.keyboardShortcut(KeyEquivalent(jumpKey.first ?? "k"))
+            Button("Live Grid") { store.grid.toggle() }.keyboardShortcut(KeyEquivalent(gridKey.first ?? "g"), modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .help) {
             Button("Welcome to MultiCoding…") { store.showWelcome = true }

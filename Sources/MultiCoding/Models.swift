@@ -207,7 +207,7 @@ struct TabRuntime: Equatable {
     var live: Bool { !exited && (connecting || agentConnected || busy || statusState == .blocked) }
     var phase: String {
         if connecting { return "Connecting" }
-        if statusState == .error { return "Connection failed" }
+        if statusState == .error { return agentConnected ? "Task failed" : "Connection failed" }
         if exited { return "Stopped" }
         if statusState == .blocked { return awaitsPermission ? "Waiting for approval" : "Waiting for input" }
         if statusState == .working { return "Working" }

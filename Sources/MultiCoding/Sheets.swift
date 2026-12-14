@@ -315,6 +315,7 @@ struct RecentSessionsSheet: View {
             }
             .padding(12)
             Picker("Agent", selection: $provider) {
+                Text("All").tag(SessionProvider.shell)
                 Text("Claude Code").tag(SessionProvider.claude)
                 Text("Codex").tag(SessionProvider.codex)
                 Text("Antigravity").tag(SessionProvider.gemini)
@@ -326,7 +327,7 @@ struct RecentSessionsSheet: View {
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if matches.isEmpty {
-                Text(error ?? (sessions.isEmpty ? "No \(provider.label) conversations found" : "No matches"))
+                Text(error ?? (sessions.isEmpty ? "No conversations found" : "No matches"))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -352,7 +353,13 @@ struct RecentSessionsSheet: View {
             loaded = false; error = nil; sessions = []
             do {
                 let result: [RecentConversation]
-                if provider == .codex {
+                if provider == .shell {
+                    async let claude = Task.detached { RecentSession.load().map(RecentConversation.claude) }.value
+                    async let agy = Task.detached { ((try? AntigravityConversation.load()) ?? []).map(RecentConversation.antigravity) }.value
+                    let codex = (try? await CodexManager.shared.recent()) ?? []
+                    let local = await (claude, agy)
+                    result = (local.0 + local.1 + codex.map(RecentConversation.codex)).sorted { $0.date > $1.date }
+                } else if provider == .codex {
                     result = try await CodexManager.shared.recent().map(RecentConversation.codex)
                 } else if provider == .gemini {
                     result = try await Task.detached { try AntigravityConversation.load().map(RecentConversation.antigravity) }.value
@@ -372,6 +379,7 @@ struct RecentSessionsSheet: View {
         Button { pick(session) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
+                    if provider == .shell { Text(String(session.id.prefix { $0 != ":" }).capitalized).font(.caption).foregroundStyle(.secondary) }
                     Text(session.prompt).lineLimit(1)
                     Spacer()
                     if openIDs.contains(session.id) {
@@ -393,6 +401,7 @@ struct RecentSessionsSheet: View {
     }
 
     private func pick(_ session: RecentConversation) {
+        store.grid = false
         switch session {
         case .claude(let recent): store.openClaudeSession(recent)
         case .codex(let recent): store.openCodexSession(recent)

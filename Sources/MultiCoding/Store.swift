@@ -709,7 +709,7 @@ final class Store: ObservableObject {
     /// Opens an existing Claude conversation as a session in the project for its folder.
     func openClaudeSession(_ recent: RecentSession) {
         if let existing = allTabs.first(where: { $0.tab.claudeSessionID == recent.id && provider(of: $0.tab) == .claude }) {
-            selectedTabID = existing.tab.id
+            continueRecent(existing.tab)
             return
         }
         let gi: Int
@@ -728,7 +728,7 @@ final class Store: ObservableObject {
 
     func openAntigravitySession(_ recent: AntigravityConversation) {
         if let existing = allTabs.first(where: { provider(of: $0.tab) == .gemini && $0.tab.antigravityConversationID == recent.id }) {
-            selectedTabID = existing.tab.id
+            continueRecent(existing.tab)
             return
         }
         let groupID: UUID
@@ -746,12 +746,19 @@ final class Store: ObservableObject {
         addSession(tab, to: groupID)
     }
 
+    private func continueRecent(_ tab: TabItem) {
+        if tab.archived { updateTab(tab.id) { $0.archived = false } }
+        if let project = group(containing: tab.id), project.isCollapsed {
+            updateGroup(project.id) { $0.isCollapsed = false }
+        }
+        selectedTabID = tab.id
+        refreshBusy(tab.id)
+        if runtime[tab.id]?.live != true { start(tab.id) }
+    }
+
     func openCodexSession(_ recent: CodexConversation) {
         if let existing = allTabs.first(where: { $0.tab.codexThreadID == recent.id && provider(of: $0.tab) == .codex }) {
-            reveal(existing.tab.id)
-            if existing.tab.archived { updateTab(existing.tab.id) { $0.archived = false } }
-            refreshBusy(existing.tab.id)
-            if runtime[existing.tab.id]?.live != true { start(existing.tab.id) }
+            continueRecent(existing.tab)
             return
         }
         let groupID: UUID

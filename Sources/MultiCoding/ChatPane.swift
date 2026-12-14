@@ -1,0 +1,234 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ChatPane: View {
+    @EnvironmentObject var store: Store
+    let tab: TabItem
+    let terminal: TermView
+    let provider: SessionProvider
+    @StateObject private var feed = Conversation()
+    @State private var draft = ""
+    @State private var files: [URL] = []
+    @State private var query = ""
+    @State private var sending = false
+    @State private var following = true
+    @State private var issue: String?
+    @State private var resource = ""
+    @State private var ready = false
+    @State private var targeted = false
+    @AppStorage("promptTemplates") private var templates = defaultTemplates
+
+    private var runtime: TabRuntime { store.runtime[tab.id] ?? TabRuntime() }
+    private var visible: [ChatEntry] {
+        query.isEmpty ? feed.entries : feed.entries.filter { $0.text.localizedCaseInsensitiveContains(query) }
+    }
+    private var canSend: Bool {
+        guard !sending, !runtime.connecting, !runtime.exited, runtime.statusState != .blocked,
+              runtime.statusState != .working, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return false }
+        return provider == .codex ? runtime.agentConnected && tab.codexThreadID != nil : ready
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "magnifyingglass")
+                TextField("Find in loaded messages", text: $query).textFieldStyle(.plain)
+                if !query.isEmpty { Text("\(visible.count)"); Button("Clear") { query = "" } }
+                Text(resource).lineLimit(1).font(.caption2)
+                Button { following.toggle() } label: {
+                    Image(systemName: following ? "arrow.down.circle.fill" : "arrow.down.circle")
+                }.help("Follow new messages")
+            }.buttonStyle(.plain).foregroundStyle(.secondary).padding(12)
+            Divider()
+            timeline
+            if runtime.awaitsPermission {
+                HStack {
+                    Text(runtime.statusDetail ?? "Review request").lineLimit(3)
+                    Spacer()
+                    PermissionButtons(tabID: tab.id)
+                }.padding(12).background(.orange.opacity(0.10))
+            }
+            if let problem = issue ?? feed.issue {
+                HStack {
+                    Text(problem).foregroundStyle(.orange).lineLimit(4).textSelection(.enabled)
+                    Spacer()
+                    if feed.issue != nil { Button("Reload") { loadHistory() } }
+                    Button("Dismiss") { issue = nil; feed.issue = nil }
+                }.font(.caption).padding(8)
+            }
+            composer
+        }
+        .onAppear {
+            draft = store.drafts[tab.id] ?? ""
+            files = store.attachments[tab.id] ?? []
+        }
+        .onChange(of: draft) { _, value in store.drafts[tab.id] = value }
+        .onChange(of: files) { _, value in store.attachments[tab.id] = value }
+        .onDisappear { CodexManager.shared.detachFeed(feed, tab: tab.id) }
+        .task(id: runtime.agentConnected) { await monitor() }
+        .dropDestination(for: URL.self) { urls, _ in
+            let local = urls.filter(\.isFileURL)
+            files += local
+            return !local.isEmpty
+        } isTargeted: { targeted = $0 }
+    }
+
+    private var timeline: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if feed.cursor != nil { Button("Load older messages") { following = false; loadHistory() }.disabled(feed.loading) }
+                    if feed.loading { ProgressView().controlSize(.small) }
+                    if feed.entries.isEmpty && !feed.loading {
+                        VStack(spacing: 10) {
+                            Image(systemName: "bubble.left.and.text.bubble.right").font(.largeTitle)
+                            Text(runtime.live ? "What would you like to work on?" : "Continue this session").font(.title3.bold())
+                            Text(provider.label + " · " + (store.group(containing: tab.id)?.name ?? tab.name)).foregroundStyle(.secondary)
+                            if !runtime.live { Button("Start " + provider.label) { store.start(tab.id) }.buttonStyle(.borderedProminent) }
+                        }.frame(maxWidth: .infinity).padding(.vertical, 34)
+                    }
+                    ForEach(visible) { row in
+                        ChatCard(entry: row, agent: provider.label, edit: { draft = $0 }, diff: { store.showPanel(.changes) })
+                    }
+                    if runtime.statusState == .working {
+                        HStack { ProgressView().controlSize(.small); Text(runtime.phase).foregroundStyle(.secondary) }
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }.frame(maxWidth: 820).padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity)
+            }
+            .onChange(of: feed.entries.last) { _, _ in
+                if following && query.isEmpty { proxy.scrollTo("end", anchor: .bottom) }
+            }
+            .onChange(of: following) { _, value in if value { proxy.scrollTo("end", anchor: .bottom) } }
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !files.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(files.indices, id: \.self) { i in
+                            Button { files.remove(at: i) } label: { Label(files[i].lastPathComponent, systemImage: "xmark.circle") }
+                        }
+                    }
+                }
+            }
+            TextField("Message " + provider.label + "…", text: $draft, axis: .vertical)
+                .lineLimit(2...9).textFieldStyle(.plain).font(.body).disabled(sending)
+                .onSubmit { if canSend { submit() } }
+            HStack(spacing: 12) {
+                Button {
+                    let panel = NSOpenPanel()
+                    panel.allowsMultipleSelection = true
+                    if panel.runModal() == .OK { files += panel.urls }
+                } label: { Image(systemName: "paperclip") }.help("Attach files")
+                Menu {
+                    ForEach(templates.split(separator: "\n").map(String.init), id: \.self) { prompt in
+                        Button(String(prompt.prefix(55))) { draft = prompt + "\n" + draft }
+                    }
+                } label: { Image(systemName: "text.badge.plus") }.menuStyle(.borderlessButton).fixedSize()
+                Spacer()
+                Text(feed.usage).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                if runtime.statusState == .working && !runtime.connecting {
+                    Button { interrupt() } label: { Image(systemName: "stop.circle.fill").font(.title2) }.help("Stop generating")
+                } else {
+                    Button { submit() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                        .foregroundStyle(canSend ? Color.accentColor : Color.secondary).disabled(!canSend).help("Send")
+                }
+            }.buttonStyle(.plain)
+        }.padding(14).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(targeted ? Color.accentColor : Color.secondary.opacity(0.28)))
+            .frame(maxWidth: 820).padding(14)
+    }
+
+    private func interrupt() {
+        if provider == .codex {
+            Task {
+                do { try await CodexManager.shared.interrupt(tab.id) }
+                catch { issue = error.localizedDescription }
+            }
+        } else { store.stop(tab.id) }
+    }
+
+    private func loadHistory() {
+        if let thread = tab.codexThreadID {
+            Task { await CodexManager.shared.history(feed, tab: tab.id, expected: thread) }
+        }
+    }
+
+    private func monitor() async {
+        if provider == .codex {
+            CodexManager.shared.observe(feed, tab: tab.id)
+            if runtime.agentConnected, let thread = tab.codexThreadID {
+                await CodexManager.shared.history(feed, tab: tab.id, expected: thread)
+            }
+        }
+        let reader = ClaudeReader()
+        var tick = 0
+        while !Task.isCancelled {
+            if tick % 5 == 0 {
+                let sample = await Task.detached(priority: .utility) { ProcessSample.capture() }.value
+                guard !Task.isCancelled else { return }
+                resource = sample.summary(terminal.process.shellPid)
+                ready = isInteractive(sample)
+                store.refreshBusy(tab.id)
+            }
+            if provider == .claude {
+                let rows = await reader.read(tab.claudeSessionID)
+                if !Task.isCancelled && rows != feed.entries { feed.entries = rows }
+            } else if provider == .gemini {
+                let output = String(terminal.liveText().trimmingCharacters(in: .whitespacesAndNewlines).suffix(18000))
+                if !output.isEmpty && feed.entries.last?.text != output {
+                    let value = ChatEntry(id: "live", kind: .assistant, text: output)
+                    if feed.entries.last?.id == "live" { feed.entries.removeLast() }
+                    feed.entries.append(value)
+                }
+            }
+            tick += 1
+            do { try await Task.sleep(for: .milliseconds(provider == .codex ? 1000 : 650)) } catch { break }
+        }
+    }
+
+    private func isInteractive(_ sample: ProcessSample) -> Bool {
+        let name = provider.command
+        return sample.children(terminal.process.shellPid).contains { $0.name == name || $0.name.hasPrefix(name + "-") }
+            && store.acceptsBracketedPaste(tab.id)
+    }
+
+    private func submit() {
+        guard canSend else { return }
+        let text = draft, urls = files
+        issue = nil
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                if provider == .codex, let thread = tab.codexThreadID {
+                    try await CodexManager.shared.send(text, files: urls, tab: tab.id, expected: thread)
+                } else {
+                    let sample = await Task.detached(priority: .userInitiated) { ProcessSample.capture() }.value
+                    guard isInteractive(sample), store.terminalPIDs[tab.id] == terminal.process.shellPid,
+                          store.runtime[tab.id]?.statusState != .blocked else {
+                        throw CodexError.server("The agent isn't ready. Check the terminal.")
+                    }
+                    let value = urls.isEmpty ? text : text + "\n" + TermView.shellEscaped(urls)
+                    terminal.paste(value)
+                    try await Task.sleep(for: .milliseconds(150))
+                    guard store.acceptsBracketedPaste(tab.id), store.terminalPIDs[tab.id] == terminal.process.shellPid else {
+                        throw CodexError.server("Check the pasted message in the terminal.")
+                    }
+                    terminal.send(txt: "\r")
+                    if provider == .gemini {
+                        if feed.entries.last?.id == "live" { feed.entries[feed.entries.count - 1] = ChatEntry(id: UUID().uuidString, kind: .assistant, text: feed.entries.last?.text ?? "") }
+                        feed.entries.append(ChatEntry(id: UUID().uuidString, kind: .user, text: value))
+                    }
+                }
+                store.nameFromPrompt(tab.id, text)
+                if draft == text { draft = ""; store.drafts[tab.id] = "" }
+                if files == urls { files = []; store.attachments[tab.id] = [] }
+                following = true
+            } catch { issue = error.localizedDescription }
+        }
+    }
+}
