@@ -168,6 +168,7 @@ final class Store: ObservableObject {
         }
         CodexManager.shared.onThreadChange = { [weak self] id, thread in
             self?.pauseQueue(id)
+            Notifier.shared.clear(tabID: id)
             self?.updateTab(id) { $0.codexThreadID = thread }
             self?.save()
         }
@@ -921,24 +922,25 @@ final class Store: ObservableObject {
     }
 
     private func notify(_ id: UUID, event: AlertEvent, detail: String?) {
-        guard let tab = tab(id), !tab.archived, !isWatching(id) else { return }
+        guard let tab = tab(id), let group = group(containing: id), !tab.archived, !isWatching(id) else { return }
         Notifier.shared.post(AlertMessage(tabID: id, event: event, agent: provider(of: tab).label,
-            project: group(containing: id)?.name ?? "", session: tab.name, detail: detail))
+            project: group.name, session: tab.name, detail: detail, conversation: AlertRoute.key(for: tab, in: group)))
     }
 
     /// Select the existing tab, even from Grid or All Projects. Never create or
     /// restart a session for an obsolete notification.
-    func reveal(_ id: UUID) {
+    func reveal(_ id: UUID, conversation: String? = nil) {
         AppDelegate.bringForward()
-        guard let group = group(containing: id), let tab = tab(id), !tab.archived else {
-            Notices.shared.post("Session unavailable", detail: "This session was closed or archived.", isError: false)
+        let route = AlertRoute(tabID: id, conversation: conversation)
+        guard let project = route.project(in: groups) else {
+            Notices.shared.post("Session unavailable", detail: "This session changed, closed or was archived.", isError: false)
             return
         }
         projectPickerOpen = false
         showQuickSwitcher = false
         showRecentSessions = false
         grid = false
-        focusProject = group.id
+        focusProject = project
         selectedTabID = id
         clearAttention(id)
     }

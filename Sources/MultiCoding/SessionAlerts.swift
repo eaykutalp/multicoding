@@ -55,6 +55,48 @@ enum AlertEvent: String, CaseIterable {
     }
 }
 
+struct AlertRoute: Equatable {
+    let tabID: UUID
+    let conversation: String?
+
+    init(tabID: UUID, conversation: String?) {
+        self.tabID = tabID
+        self.conversation = conversation
+    }
+
+    init?(info: [AnyHashable: Any]) {
+        guard let raw = info["tabID"] as? String, let id = UUID(uuidString: raw) else { return nil }
+        self.init(tabID: id, conversation: info["conversation"] as? String)
+    }
+
+    var info: [String: String] {
+        var value = ["tabID": tabID.uuidString]
+        value["conversation"] = conversation
+        return value
+    }
+
+    func project(in groups: [TabGroup]) -> UUID? {
+        for group in groups {
+            guard let tab = group.tabs.first(where: { $0.id == tabID && !$0.archived }) else { continue }
+            guard let conversation else { return group.id }
+            return conversation == Self.key(for: tab, in: group) ? group.id : nil
+        }
+        return nil
+    }
+
+    static func key(for tab: TabItem, in group: TabGroup) -> String {
+        let provider = tab.resolvedProvider(in: group)
+        let thread: String?
+        switch provider {
+        case .codex: thread = tab.codexThreadID
+        case .claude: thread = tab.claudeSessionID.uuidString
+        case .gemini: thread = tab.antigravityConversationID
+        case .shell, .custom: thread = nil
+        }
+        return provider.rawValue + "/" + (thread ?? "")
+    }
+}
+
 struct AlertMessage: Identifiable {
     let id = UUID()
     let tabID: UUID?
@@ -63,6 +105,7 @@ struct AlertMessage: Identifiable {
     let project: String
     let session: String
     let detail: String?
+    var conversation: String?
     var title: String { agent + " · " + event.title }
     var context: String { [project, session].filter { !$0.isEmpty }.joined(separator: " — ") }
 
@@ -76,8 +119,12 @@ struct AlertMessage: Identifiable {
 struct AlertHistory {
     private var last: [UUID: (AlertEvent, String, Date)] = [:]
     mutating func accept(tab: UUID, event: AlertEvent, detail: String, now: Date = Date()) -> Bool {
-        if let (previous, text, date) = last[tab], previous == event, text == detail,
-           now.timeIntervalSince(date) < 3 { return false }
+        if let (previous, text, date) = last[tab], now.timeIntervalSince(date) < 3 {
+            if previous == event && text == detail { return false }
+            // Some agents send both an OSC desktop event and a structured status.
+            if previous != .program && event == .program { return false }
+            if previous == .permission && event == .permission { return false }
+        }
         last[tab] = (event, detail, now)
         return true
     }

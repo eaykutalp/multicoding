@@ -29,6 +29,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     @Published private(set) var toasts: [AlertMessage] = []
     private var pending: [UUID: UUID] = [:]
     private var history = AlertHistory()
+    private var delayed: [UUID: Task<Void, Never>] = [:]
     private var quota = QuotaTracker()
     private let defaults = UserDefaults.standard
 
@@ -43,9 +44,18 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     }
 
     func post(_ message: AlertMessage) {
-        guard message.event.enabled(), let id = message.tabID,
+        guard let id = message.tabID else { return }
+        if message.event != .program { delayed.removeValue(forKey: id)?.cancel() }
+        guard message.event.enabled(),
               history.accept(tab: id, event: message.event, detail: message.detail ?? "") else { return }
-        present(message)
+        if message.event == .program {
+            delayed[id]?.cancel()
+            delayed[id] = Task {
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                delayed[id] = nil
+                present(message)
+            }
+        } else { present(message) }
     }
 
     func newTurn(_ id: UUID) { history.reset(id) }
@@ -84,7 +94,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 }
                 if let id = message.tabID {
                     content.threadIdentifier = id.uuidString
-                    content.userInfo = ["tabID": id.uuidString]
+                    content.userInfo = AlertRoute(tabID: id, conversation: message.conversation).info
                 }
                 do {
                     try await center.add(UNNotificationRequest(identifier: key.uuidString, content: content, trigger: nil))
@@ -110,11 +120,12 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     func open(_ message: AlertMessage) {
         remove(message)
-        if let id = message.tabID { Store.shared.reveal(id) }
+        if let id = message.tabID { Store.shared.reveal(id, conversation: message.conversation) }
         else { AppDelegate.bringForward() }
     }
 
     func clear(tabID: UUID) {
+        delayed.removeValue(forKey: tabID)?.cancel()
         pending[tabID] = nil
         if toasts.contains(where: { $0.tabID == tabID }) { toasts.removeAll { $0.tabID == tabID } }
         center?.removePendingNotificationRequests(withIdentifiers: [tabID.uuidString])
@@ -151,9 +162,9 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        let raw = response.notification.request.content.userInfo["tabID"] as? String
+        let route = AlertRoute(info: response.notification.request.content.userInfo)
         await MainActor.run {
-            if let raw, let id = UUID(uuidString: raw) { Store.shared.reveal(id) }
+            if let route { Store.shared.reveal(route.tabID, conversation: route.conversation) }
             else { AppDelegate.bringForward() }
         }
     }

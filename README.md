@@ -1,6 +1,6 @@
 # MultiCoding
 
-[Download the latest release](https://github.com/eaykutalp/multicoding/releases/latest) · [DMG](https://github.com/eaykutalp/multicoding/releases/latest/download/MultiCoding-0.9.2.dmg) · [ZIP](https://github.com/eaykutalp/multicoding/releases/latest/download/MultiCoding-0.9.2.zip)
+[Download the latest release](https://github.com/eaykutalp/multicoding/releases/latest) · [DMG](https://github.com/eaykutalp/multicoding/releases/latest/download/MultiCoding-0.9.3.dmg) · [ZIP](https://github.com/eaykutalp/multicoding/releases/latest/download/MultiCoding-0.9.3.zip)
 
 **Claude Code, Codex and Antigravity sessions in one native macOS app.**
 
@@ -10,7 +10,7 @@ MultiCoding gives each project a sidebar of terminal sessions. See which agents 
 
 Open Settings → Conversation layout and choose Chat View, Terminal View or Remember Last View. The view switcher keeps the same running session. Shells and custom commands always show their terminal.
 
-- Pick a project for pinned, active, recent and archived sessions. All Projects keeps drag-and-drop organization. The bell lists requests across projects.
+- Click the project name or press ⇧⌘P to search by name or folder and switch projects. Pick Recent or Manual in Project settings → Session order. All Projects keeps drag-and-drop organization. The bell lists requests across projects.
 - Use ⇧⌘G for the live grid. Select a tile heading to return to one session. Resource figures cover terminal child processes, excluding the separate Codex management server.
 - Search titles and folders across providers with ⇧⌘O → All. Search loaded messages within a conversation. ⌘K jumps to workspace tabs.
 - In Edit Project, enter optional CLI model identifiers. Settings lets you customize prompt templates and the shortcuts for Jump and Grid.
@@ -29,7 +29,7 @@ See [workspace behavior and limitations](docs/workspace.md).
 
 ## Install or build
 
-The 0.9.2 release is ad hoc signed without Apple notarization. macOS may block it on first launch. Download MultiCoding from this repository's Releases and move it to Applications. Or build locally (requires Xcode 26 / Swift 6.2 or later):
+The 0.9.3 release is ad hoc signed without Apple notarization. macOS may block it on first launch. Download MultiCoding from this repository's Releases and move it to Applications. Or build locally (requires Xcode 26 / Swift 6.2 or later):
 
 ```sh
 ./build.sh
@@ -49,6 +49,7 @@ Supported on Apple Silicon and macOS 14+. Install the agent CLIs you want to use
 | Restart / interrupt session | ⇧⌘R / ⇧⌘. |
 | Start or continue session | ⇧⌘↩ |
 | Jump to session | ⌘K |
+| Switch project | ⇧⌘P |
 | Previous / next session | ⇧⌘[ / ⇧⌘] |
 | Select session 1–9 in project | ⌘1 … ⌘9 |
 | Right panel / Files / Changes / Browser | ⌥⌘F / ⌥⌘1 / ⌥⌘2 / ⌥⌘3 |

@@ -1,10 +1,18 @@
-# MultiCoding workspace beta
+# MultiCoding workspace
 
 ## Sessions and projects
 
 Choose a project from the sidebar to see its pinned, active, recent and archived sessions. Stars move favorite projects to the top. Remaining projects follow the last session selection. Use All Projects for manual ordering and moving sessions. Archiving hides a stopped session from normal navigation and startup without deleting its provider history. Restore from Archived or open it from Recent Conversations.
 
 Selecting a tab respects the launch preference. Explicitly opening a conversation in Recent Conversations requests a resume. A stopped Codex tab reuses its exact thread ID. Only saved threads get an automatic retry after a temporary transport error. If another server owns the thread, close that client before retrying. Select Terminal View to inspect CLI prompts. Connection diagnostics stay in memory for up to 100 events. They may include filenames and server errors.
+
+Click the project name and arrows together or use ⇧⌘P. Filter by name or path, move with the arrow keys and press Return to switch. Escape dismisses the picker. Use Add Project to choose a folder. Switching leaves existing processes running. The running count uses explicit working events and a sample of active shell or custom command descendants while the picker is open. An idle connected agent does not count as working. Some CLIs provide no work status.
+
+## Notifications
+
+Use Settings → Notifications to choose events, delivery style, sound, privacy and in-app alerts. Test Notification sends an explicit macOS notification independently of the regular filters. macOS permissions, Focus and banner settings affect delivery. Session alerts appear inside the active workspace or in macOS when it is in the background. Selecting an alert focuses its project and existing session, leaving Grid. A stale alert cannot reopen a deleted session. Quota alerts apply to the provider account and do not select an arbitrary session.
+
+MultiCoding uses Codex protocol events and supported terminal status records. Coverage depends on the agent. Programs can send notifications with OSC 9 or OSC 777. Optional long-command alerts require a shell that reports OSC 133 C and D with an exit code after at least 30 seconds. No shell configuration is installed. Quota alerts depend on available usage data reaching 100% and reset when usage drops. System banners hide session titles, project names and message text by default. Turning off that privacy setting can expose command details on the lock screen.
 
 ## Conversation views
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.3
+
+- Switch projects with a click or ⇧⌘P. Search by name or path, favorite projects and see running work and pending requests.
+- Choose Recent or Manual in each project's settings. Existing projects inherit the previous sidebar preference.
+- Open session alerts directly in their project, including from Grid. Choose macOS and in-app alerts, sound and privacy in Settings → Notifications.
+- Distinguish completion, failure, input, approval and quota alerts. Interrupted Codex turns no longer report success.
+- Long-command alerts are optional and require OSC 133 shell integration. Agent and quota reporting depends on the provider.
+
 ## 0.9.2
 
 - Find files and folders with @, insert prompt shortcuts and skills with /, preview image attachments and export conversations to Markdown.

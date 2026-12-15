@@ -40,6 +40,23 @@ final class ProjectAlertTests: XCTestCase {
         XCTAssertEqual(activity.questions, 1)
     }
 
+    func testNotificationClickFindsExactSessionEvenWithDuplicateNames() throws {
+        var tab = TabItem(name: "Same", command: "codex")
+        tab.codexThreadID = "first"
+        let other = TabGroup(name: "Same", tabs: [TabItem(name: "Same", command: "codex")])
+        var target = TabGroup(name: "Same", tabs: [tab])
+        let route = AlertRoute(tabID: tab.id, conversation: AlertRoute.key(for: tab, in: target))
+        let click = try XCTUnwrap(AlertRoute(info: route.info))
+        XCTAssertEqual(click.project(in: [other, target]), target.id)
+        XCTAssertNil(click.project(in: [other]))
+        target.tabs[0].archived = true
+        XCTAssertNil(click.project(in: [target]))
+        target.tabs[0].archived = false
+        target.tabs[0].codexThreadID = "different"
+        XCTAssertNil(click.project(in: [target]))
+        XCTAssertNil(AlertRoute(info: ["tabID": "invalid"]))
+    }
+
     func testNotificationChannels() {
         XCTAssertEqual(AlertEvent.destination(watching: true, front: true, inApp: true, style: "banner"), .none)
         XCTAssertEqual(AlertEvent.destination(watching: false, front: true, inApp: true, style: "banner"), .inApp)
@@ -83,7 +100,8 @@ final class ProjectAlertTests: XCTestCase {
         XCTAssertTrue(history.accept(tab: id, event: .permission, detail: "A"))
         XCTAssertFalse(history.accept(tab: id, event: .permission, detail: "A"))
         XCTAssertTrue(history.accept(tab: UUID(), event: .permission, detail: "A"))
-        XCTAssertTrue(history.accept(tab: id, event: .permission, detail: "B"))
+        XCTAssertFalse(history.accept(tab: id, event: .program, detail: "A"))
+        XCTAssertTrue(history.accept(tab: id, event: .input, detail: "B"))
         history.reset(id)
         XCTAssertTrue(history.accept(tab: id, event: .permission, detail: "B"))
     }

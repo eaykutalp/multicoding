@@ -271,7 +271,9 @@ private struct ProjectChoice: View {
                         }.font(.caption)
                     }
                     if activity.approvals + activity.questions > 0 {
-                        Label(activity.approvals > 0 ? "Needs approval" : "Needs input", systemImage: "bell")
+                        let pending = activity.approvals + activity.questions
+                        let single = activity.approvals > 0 ? "Needs approval" : "Needs input"
+                        Label(pending > 1 ? "\(pending) pending" : single, systemImage: "bell")
                             .font(.caption).foregroundStyle(.orange)
                             .help("\(activity.approvals) awaiting approval · \(activity.questions) awaiting input")
                     }

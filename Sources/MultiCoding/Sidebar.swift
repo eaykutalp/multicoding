@@ -264,7 +264,7 @@ struct GroupHeader: View {
     }
 }
 
-struct GroupProviderButton: View {
+private struct GroupProviderButton: View {
     @EnvironmentObject var store: Store
     let provider: SessionProvider
     let group: TabGroup
