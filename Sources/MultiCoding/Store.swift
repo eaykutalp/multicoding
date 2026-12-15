@@ -10,7 +10,10 @@ extension UUID: Identifiable {
 final class Store: ObservableObject {
     static let shared = Store()
 
-    @Published var focusProject: UUID?
+    @Published var projectPickerOpen = false
+    @Published var focusProject: UUID? {
+        didSet { UserDefaults.standard.set(focusProject == nil, forKey: "showAllProjects") }
+    }
     @Published var grid = false
     @Published var diagnostics: [String] = []
     @Published var queues: [UUID: MessageQueue] = [:]
@@ -119,6 +122,11 @@ final class Store: ObservableObject {
             selectedTabID = sel
         } else {
             selectedTabID = groups.flatMap(\.tabs).first(where: { !$0.archived })?.id
+        }
+        if !UserDefaults.standard.bool(forKey: "showAllProjects") {
+            focusProject = groups.first(where: { group in
+                group.tabs.contains { $0.id == selectedTabID }
+            })?.id ?? groups.first?.id
         }
         if repairedSessionNames {
             Persistence.save(Workspace(groups: groups, selectedTabID: selectedTabID))
@@ -821,6 +829,11 @@ final class Store: ObservableObject {
     }
 
     func openFolderPanel() {
+        if projectPickerOpen {
+            projectPickerOpen = false
+            DispatchQueue.main.async { self.openFolderPanel() }
+            return
+        }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -828,6 +841,7 @@ final class Store: ObservableObject {
         panel.prompt = "Open"
         guard panel.runModal() == .OK else { return }
         panel.urls.forEach { openFolder($0.path) }
+        if let group = selectedGroup { focusProject = group.id; grid = false }
     }
 
     private func handle(_ event: TermEvent, for id: UUID) {

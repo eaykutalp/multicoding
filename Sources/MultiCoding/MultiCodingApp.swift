@@ -224,6 +224,14 @@ struct ContentView: View {
                 }
             }
         }
+        .disabled(store.projectPickerOpen)
+        .allowsHitTesting(!store.projectPickerOpen)
+        .accessibilityHidden(store.projectPickerOpen)
+        .overlay {
+            if store.projectPickerOpen {
+                ProjectSwitcher(theme: theme).environmentObject(store)
+            }
+        }
         .background(WindowChrome())
         .preferredColorScheme(theme.colorScheme)
         .background(Color(nsColor: theme.chrome))
@@ -343,7 +351,10 @@ struct AppCommands: Commands {
                 .keyboardShortcut("o", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .saveItem) {
-            Button("Close Session") { if let id = store.selectedTabID { store.requestClose(id) } }
+            Button("Close Session") {
+                if store.projectPickerOpen { store.projectPickerOpen = false }
+                else if let id = store.selectedTabID { store.requestClose(id) }
+            }
                 .keyboardShortcut("w")
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
@@ -362,6 +373,8 @@ struct AppCommands: Commands {
             Button("Default Font Size") { Fonts.adjustSize(by: nil) }.keyboardShortcut("0")
         }
         CommandMenu("Session") {
+            Button("Switch Project…") { store.projectPickerOpen.toggle() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
             Button("Rename") { store.renamingID = store.selectedTabID }.keyboardShortcut("r")
             Button("Edit Session…") { store.editingTabID = store.selectedTabID }.keyboardShortcut("i")
             Button("Restart Session") { if let id = store.selectedTabID { store.restart(id) } }

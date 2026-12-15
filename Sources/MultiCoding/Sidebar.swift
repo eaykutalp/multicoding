@@ -28,26 +28,6 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Traffic lights occupy the top-left; actions sit on the right.
-            HStack(spacing: 14) {
-                Spacer()
-                Button { store.newTab() } label: { Image(systemName: "terminal") }
-                    .help("New terminal in current project (⌘T)")
-                Button { store.openFolderPanel() } label: { Image(systemName: "folder.badge.plus") }
-                    .help("Open folder as a project (⌘O)")
-                Button { store.showRecentSessions = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                    .help("Open recent conversation (⇧⌘O)")
-                SettingsLink { Image(systemName: "gearshape") }
-                    .help("Settings (⌘,)")
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .padding(.trailing, 12)
-            .frame(height: 28)
-            // The list grows into the title bar's safe area when it touches it, which would put it
-            // over the buttons and take their clicks. A 1pt gap keeps it below them.
-            Spacer(minLength: 0).frame(height: 1)
-
             ProjectPicker()
             if let group = store.groups.first(where: { $0.id == store.focusProject }) {
                 ProjectSessions(project: group)
@@ -82,6 +62,15 @@ struct Sidebar: View {
             }
             Rectangle().fill(.primary.opacity(0.08)).frame(height: 1)
             UsageView()
+            HStack(spacing: 14) {
+                SettingsLink { Label("Settings", systemImage: "gearshape") }
+                Spacer()
+                Button { store.showRecentSessions = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                    .help("Recent conversations (⇧⌘O)")
+                Button { store.grid.toggle() } label: {
+                    Image(systemName: store.grid ? "rectangle" : "square.grid.2x2")
+                }.help("Toggle live grid")
+            }.buttonStyle(.plain).padding(.horizontal, 17).padding(.vertical, 12)
         }
         .background(Color(nsColor: theme.chrome))
         .contextMenu {
@@ -138,43 +127,25 @@ struct TabRow: View {
         let provider = store.provider(of: tab)
         let folder = rt.cwd ?? store.directory(of: tab)
         let status = statusText(rt)
-        let subtitle = [status ?? (showFolderPath ? folder.map { ($0 as NSString).abbreviatingWithTildeInPath } : nil), agentCount]
+        let focused = store.focusProject != nil
+        let extra = rt.statusState == .error || rt.statusState == .blocked || rt.connecting ? status : nil
+        let subtitle = [focused ? extra : status ?? (showFolderPath ? folder.map { ($0 as NSString).abbreviatingWithTildeInPath } : nil), agentCount]
             .compactMap { $0 }.joined(separator: " · ").nilIfEmpty
-        // Top-aligned so the dot stays beside the name when agent rows or buttons follow.
-        HStack(alignment: .top, spacing: 8) {
-            // The status dot turns into a close button on hover, as in Safari's tabs.
-            ZStack {
-                if hovering {
-                    Button { store.requestClose(tab.id) } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 22)
-                            .contentShape(Rectangle())
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 9) {
+                    if tab.pinned && focused {
+                        Image(systemName: "pin").frame(width: 16)
+                    } else {
+                        ProviderIcon(provider: provider).frame(width: 16, height: 16)
                     }
-                    .help("Close session")
-                } else {
-                    Circle()
-                        .fill(rt.statusColor ?? tab.color.color ?? Color.secondary.opacity(0.35))
-                        .frame(width: 8, height: 8)
-                }
-            }
-            .frame(width: 20, height: 22)
-            .help(status ?? "Idle")
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    ProviderIcon(provider: provider)
-                        .frame(width: 13, height: 13)
-                        .help(provider.label)
-                if store.renamingID == tab.id {
-                    RenameField(initial: tab.name) { store.rename(tab.id, to: $0) }
-                } else {
-                    Text(tab.name)
-                        .lineLimit(1)
-                        .help(tab.name)
-                }
-                }
-                .frame(height: 22)
+                    if store.renamingID == tab.id {
+                        RenameField(initial: tab.name) { store.rename(tab.id, to: $0) }
+                    } else {
+                        Text(tab.name).lineLimit(1)
+                            .help([tab.name, provider.label, status, showFolderPath ? folder : nil].compactMap { $0 }.joined(separator: "\n"))
+                    }
+                }.frame(height: 24)
                 if let worktree = tab.worktree {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.triangle.branch").imageScale(.small)
@@ -215,25 +186,27 @@ struct TabRow: View {
                 }
             }
             Spacer(minLength: 4)
-            ZStack {
-            if hovering {
-                if rt.connecting {
+            HStack(spacing: 8) {
+                if hovering {
+                    if rt.connecting {
                         ProgressView().controlSize(.small)
-                    } else if rt.busy || (store.provider(of: tab) == .codex && rt.agentConnected) {
-                    Button { store.stop(tab.id) } label: { Image(systemName: "stop.fill") }
-                        .help(store.provider(of: tab) == .codex ? "Interrupt Codex" : "Interrupt (Ctrl-C)")
-                } else if !rt.agentConnected {
-                    Button { store.start(tab.id) } label: { Image(systemName: "play.fill") }
-                        .help("Start or continue this session")
+                    } else if rt.busy || (provider == .codex && rt.agentConnected) {
+                        Button { store.stop(tab.id) } label: { Image(systemName: "stop.fill") }
+                            .help("Interrupt")
+                    } else if !rt.agentConnected {
+                        Button { store.start(tab.id) } label: { Image(systemName: "play.fill") }
+                            .help("Start or continue this session")
+                    }
+                    Button { store.requestClose(tab.id) } label: { Image(systemName: "xmark") }
+                        .help("Close session")
+                } else if rt.needsAttention || rt.statusState == .blocked {
+                    Image(systemName: "bell.fill").foregroundStyle(.orange)
+                } else if let color = rt.statusColor ?? tab.color.color ?? (rt.hasActivity ? Color.blue : nil) {
+                    Circle().fill(color).frame(width: 8, height: 8)
                 }
-            } else if rt.needsAttention {
-                Image(systemName: "bell.fill").font(.caption).foregroundStyle(.orange)
-            } else if rt.hasActivity {
-                Circle().fill(.blue).frame(width: 6, height: 6)
-            }
-            }
-            .frame(width: 22, height: 22)
+            }.frame(height: 24).font(.caption).help(status ?? "Idle")
         }
+        .contentShape(Rectangle())
         .buttonStyle(.plain)
         .onHover { over in
             hovering = over
@@ -291,7 +264,7 @@ struct GroupHeader: View {
     }
 }
 
-private struct GroupProviderButton: View {
+struct GroupProviderButton: View {
     @EnvironmentObject var store: Store
     let provider: SessionProvider
     let group: TabGroup
