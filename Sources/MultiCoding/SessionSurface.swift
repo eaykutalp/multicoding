@@ -7,13 +7,12 @@ Run the relevant tests and summarize any failures.
 """
 
 enum SessionLayout: String, CaseIterable, Identifiable {
-    case chat = "Chat View", terminal = "Terminal View", split = "Split View"
+    case chat = "Chat View", terminal = "Terminal View"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right"
         case .terminal: return "terminal"
-        case .split: return "rectangle.split.2x1"
         }
     }
 }
@@ -42,14 +41,15 @@ struct SessionSurface: View {
         } else {
             VStack(spacing: 0) {
                 HStack {
-                    Picker("View", selection: Binding(get: { layout }, set: { mode in
-                        store.modes[tab.id] = mode.rawValue
-                        previous = mode.rawValue
-                    })) {
-                        ForEach(SessionLayout.allCases) { mode in
-                            Label(mode.rawValue, systemImage: mode.symbol).tag(mode)
-                        }
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    ForEach(SessionLayout.allCases) { mode in
+                        Button {
+                            store.modes[tab.id] = mode.rawValue
+                            previous = mode.rawValue
+                        } label: {
+                            Image(systemName: mode.symbol).frame(width: 29, height: 23)
+                                .background(layout == mode ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        }.buttonStyle(.plain).help(mode.rawValue).accessibilityLabel(mode.rawValue)
+                    }
                     Spacer()
                     if runtime.connecting {
                         ProgressView().controlSize(.small)
@@ -76,11 +76,6 @@ struct SessionSurface: View {
                         TerminalHost(termView: terminal, theme: theme, focus: false)
                             .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
                         chat
-                    }
-                case .split:
-                    HSplitView {
-                        chat.frame(minWidth: 220)
-                        TerminalHost(termView: terminal, theme: theme, focus: false).frame(minWidth: 140)
                     }
                 }
             }
