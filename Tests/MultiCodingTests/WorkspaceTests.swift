@@ -65,6 +65,20 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(feed.entries.first?.text, "reply")
     }
 
+    func testAntigravityRequestEnvelope() {
+        let envelope = """
+        <USER_REQUEST>
+        iyii
+        </USER_REQUEST>
+        <ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>
+        <USER_SETTINGS_CHANGE>model</USER_SETTINGS_CHANGE>
+        """
+        XCTAssertEqual(ChatEntry.antigravity(["type":"USER_INPUT", "content":envelope]).map(\.text), ["iyii"])
+        XCTAssertEqual(ChatEntry.requestBody("<USER_SETTINGS_CHANGE>model</USER_SETTINGS_CHANGE>"), "")
+        XCTAssertEqual(ChatEntry.requestBody("<USER_REQUEST>partial"), "")
+        XCTAssertEqual(ChatEntry.requestBody("show <div>test</div>"), "show <div>test</div>")
+    }
+
     func testTranscriptRoles() {
         let record = #"{"uuid":"q","type":"user","message":{"content":[{"type":"text","text":"question"},{"type":"tool_result","content":"result"}]}}"#
         let entries = ChatEntry.claude(Data(record.utf8))

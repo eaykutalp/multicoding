@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatCard: View {
     let entry: ChatEntry
+    @State private var hovering = false
     let agent: String
     let edit: (String) -> Void
     let diff: () -> Void
@@ -10,15 +11,9 @@ struct ChatCard: View {
         switch entry.kind {
         case .user, .assistant:
             VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    Image(systemName: entry.kind == .user ? "person.circle" : "sparkles")
-                    Text(entry.kind == .user ? "You" : agent).font(.callout.weight(.semibold))
-                    Spacer()
-                    if entry.kind == .user {
-                        Button { edit(entry.text) } label: { Image(systemName: "pencil") }.help("Edit as a new message")
-                    }
-                    copy(entry.text)
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                if entry.kind == .assistant {
+                    Label(agent, systemImage: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
                 let sections = entry.text.components(separatedBy: "\u{60}\u{60}\u{60}")
                 ForEach(sections.indices, id: \.self) { index in
                     if index % 2 == 1 {
@@ -42,8 +37,23 @@ struct ChatCard: View {
                     }
                 }
             }
-            .padding(14).textSelection(.enabled)
-            .background(entry.kind == .user ? Color.accentColor.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
+            .font(.system(size: 15)).textSelection(.enabled)
+            .padding(.horizontal, entry.kind == .user ? 15 : 0)
+            .padding(.vertical, entry.kind == .user ? 10 : 0)
+            .background(entry.kind == .user ? Color.primary.opacity(0.085) : Color.clear, in: RoundedRectangle(cornerRadius: 17))
+            .frame(maxWidth: entry.kind == .user ? 570 : .infinity, alignment: entry.kind == .user ? .trailing : .leading)
+            .padding(.leading, entry.kind == .user ? 36 : 0)
+            .frame(maxWidth: .infinity, alignment: entry.kind == .user ? .trailing : .leading)
+            .padding(.bottom, 20)
+            .overlay(alignment: entry.kind == .user ? .bottomTrailing : .bottomLeading) {
+                HStack(spacing: 12) {
+                    if entry.kind == .user {
+                        Button { edit(entry.text) } label: { Image(systemName: "pencil") }.help("Edit as new message")
+                    }
+                    copy(entry.text)
+                }.buttonStyle(.plain).foregroundStyle(.secondary).font(.caption).opacity(hovering ? 1 : 0)
+            }
+            .contentShape(Rectangle()).onHover { hovering = $0 }
         case .changes, .command, .output:
             DisclosureGroup {
                 ScrollView([.horizontal, .vertical]) {

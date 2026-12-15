@@ -242,10 +242,6 @@ final class TermView: LocalProcessTerminalView {
 
     /// The main buffer's text, scrollback included. Read it here on the main actor;
     /// the parsers below are safe to run on the copy from any thread.
-    func liveText() -> String {
-        String(decoding: getBufferAsData(kind: .active) as Data, as: UTF8.self)
-    }
-
     func scrollbackText() -> String {
         String(data: getBufferAsData(kind: .normal), encoding: .utf8) ?? ""
     }

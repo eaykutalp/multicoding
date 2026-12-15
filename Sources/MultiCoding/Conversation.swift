@@ -25,11 +25,24 @@ struct ChatEntry: Identifiable, Equatable {
         }
     }
 
+    static func requestBody(_ raw: String) -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("<USER_REQUEST>") {
+            guard let end = value.range(of: "</USER_REQUEST>", options: .backwards) else { return "" }
+            return String(value[..<end.lowerBound].dropFirst("<USER_REQUEST>".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if ["<ADDITIONAL_METADATA>", "<USER_SETTINGS_CHANGE>", "<USER_REQUEST/>"].contains(where: { value.hasPrefix($0) }) { return "" }
+        return value
+    }
+
     static func antigravity(_ row: [String: Any]) -> [Self] {
         let id = UUID().uuidString
         let text = row["content"] as? String ?? ""
         switch row["type"] as? String {
-        case "USER_INPUT": return text.isEmpty ? [] : [Self(id: id, kind: .user, text: text)]
+        case "USER_INPUT":
+            let body = requestBody(text)
+            return body.isEmpty ? [] : [Self(id: id, kind: .user, text: body)]
         case "PLANNER_RESPONSE":
             var entries = text.isEmpty ? [] : [Self(id: id, kind: .assistant, text: text)]
             for tool in row["tool_calls"] as? [[String: Any]] ?? [] {

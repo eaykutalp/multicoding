@@ -9,6 +9,8 @@ struct ChatPane: View {
     @StateObject private var feed = Conversation()
     @State private var draft = ""
     @State private var files: [URL] = []
+    @State private var searching = false
+    @FocusState private var searchFocus: Bool
     @State private var query = ""
     @State private var sending = false
     @State private var following = true
@@ -30,16 +32,17 @@ struct ChatPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Image(systemName: "magnifyingglass")
-                TextField("Find in loaded messages", text: $query).textFieldStyle(.plain)
-                if !query.isEmpty { Text("\(visible.count)"); Button("Clear") { query = "" } }
-                Text(resource).lineLimit(1).font(.caption2)
-                Button { following.toggle() } label: {
-                    Image(systemName: following ? "arrow.down.circle.fill" : "arrow.down.circle")
-                }.help("Follow new messages")
-            }.buttonStyle(.plain).foregroundStyle(.secondary).padding(12)
-            Divider()
+            if searching {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                    TextField("Search this conversation", text: $query).focused($searchFocus)
+                        .textFieldStyle(.plain).onAppear { searchFocus = true }
+                        .onExitCommand { query = ""; searching = false }
+                    Text(String(visible.count))
+                    Button { query = ""; searching = false } label: { Image(systemName: "xmark.circle.fill") }
+                }.buttonStyle(.plain).foregroundStyle(.secondary).padding(10)
+                Divider()
+            }
             timeline
             if runtime.awaitsPermission {
                 HStack {
@@ -56,6 +59,14 @@ struct ChatPane: View {
                     Button("Dismiss") { issue = nil; feed.issue = nil }
                 }.font(.caption).padding(8)
             }
+            HStack(spacing: 14) {
+                Button { searching.toggle(); query = "" } label: { Image(systemName: "magnifyingglass") }
+                    .keyboardShortcut("f").help("Find in conversation")
+                Button { following.toggle() } label: { Image(systemName: following ? "arrow.down.circle.fill" : "arrow.down.circle") }
+                    .help("Follow replies")
+                Spacer()
+                Text(resource).font(.caption2).lineLimit(1)
+            }.buttonStyle(.plain).foregroundStyle(.secondary).frame(maxWidth: 780).padding(.horizontal, 22)
             composer
         }
         .onAppear {
@@ -76,16 +87,20 @@ struct ChatPane: View {
     private var timeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if feed.cursor != nil { Button("Load older messages") { following = false; loadHistory() }.disabled(feed.loading) }
                     if feed.loading { ProgressView().controlSize(.small) }
+                    if !query.isEmpty && visible.isEmpty { Text("No matching messages").foregroundStyle(.secondary) }
                     if feed.entries.isEmpty && !feed.loading {
                         VStack(spacing: 10) {
                             Image(systemName: "bubble.left.and.text.bubble.right").font(.largeTitle)
                             Text(runtime.live ? "What would you like to work on?" : "Continue this session").font(.title3.bold())
                             Text(provider.label + " · " + (store.group(containing: tab.id)?.name ?? tab.name)).foregroundStyle(.secondary)
-                            if !runtime.live { Button("Start " + provider.label) { store.start(tab.id) }.buttonStyle(.borderedProminent) }
-                        }.frame(maxWidth: .infinity).padding(.vertical, 34)
+                            if provider == .gemini && runtime.live {
+                                Button("Check CLI setup in Terminal") { store.modes[tab.id] = SessionLayout.terminal.rawValue }
+                                    .buttonStyle(.link)
+                            }
+                        }.frame(maxWidth: .infinity).padding(.vertical, 78)
                     }
                     ForEach(visible) { row in
                         ChatCard(entry: row, agent: provider.label, edit: { draft = $0 }, diff: { store.showPanel(.changes) })
@@ -94,7 +109,7 @@ struct ChatPane: View {
                         HStack { ProgressView().controlSize(.small); Text(runtime.phase).foregroundStyle(.secondary) }
                     }
                     Color.clear.frame(height: 1).id("end")
-                }.frame(maxWidth: 820).padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity)
+                }.frame(maxWidth: 780).padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity)
             }
             .onChange(of: feed.entries.last) { _, _ in
                 if following && query.isEmpty { proxy.scrollTo("end", anchor: .bottom) }
@@ -129,6 +144,7 @@ struct ChatPane: View {
                     }
                 } label: { Image(systemName: "text.badge.plus") }.menuStyle(.borderlessButton).fixedSize()
                 Spacer()
+                Text(provider.label).font(.caption.weight(.medium))
                 Text(feed.usage).lineLimit(1).font(.caption).foregroundStyle(.secondary)
                 if runtime.statusState == .working && !runtime.connecting {
                     Button { interrupt() } label: { Image(systemName: "stop.circle.fill").font(.title2) }.help("Stop generating")
@@ -139,7 +155,7 @@ struct ChatPane: View {
             }.buttonStyle(.plain)
         }.padding(14).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(targeted ? Color.accentColor : Color.secondary.opacity(0.28)))
-            .frame(maxWidth: 820).padding(14)
+            .frame(maxWidth: 780).padding(14)
     }
 
     private func interrupt() {
@@ -193,13 +209,6 @@ struct ChatPane: View {
                         feed.entries = rows
                         if let first = rows.first(where: { $0.kind == .user }) { store.nameFromPrompt(tab.id, first.text) }
                     }
-                } else {
-                    let output = String(terminal.liveText().trimmingCharacters(in: .whitespacesAndNewlines).suffix(18000))
-                    if !output.isEmpty && feed.entries.last?.text != output {
-                        let value = ChatEntry(id: "live", kind: .assistant, text: output)
-                        if feed.entries.last?.id == "live" { feed.entries.removeLast() }
-                        feed.entries.append(value)
-                    }
                 }
             }
             tick += 1
@@ -238,8 +247,7 @@ struct ChatPane: View {
                         throw CodexError.server("Check the pasted message in the terminal.")
                     }
                     terminal.send(txt: "\r")
-                    if provider == .gemini, let last = feed.entries.last, last.id == "live" {
-                        feed.entries[feed.entries.count - 1] = ChatEntry(id: UUID().uuidString, kind: .assistant, text: last.text)
+                    if provider == .gemini {
                         feed.entries.append(ChatEntry(id: UUID().uuidString, kind: .user, text: value))
                     }
                 }
