@@ -5,7 +5,7 @@ import UserNotifications
 /// Only works when MultiCoding runs as an app bundle: the notification center traps in a bare
 /// binary (`swift run`), so there it does nothing.
 @MainActor
-final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
 
     private let center: UNUserNotificationCenter? =
@@ -26,31 +26,98 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         sound?.play()
     }
 
-    /// Shows a notification for a session, replacing the one it showed before.
-    /// With "sound only" in Settings, plays the sound and shows nothing.
-    func post(tabID: UUID, title: String, subtitle: String?, body: String) {
-        let soundOnly = UserDefaults.standard.string(forKey: Prefs.notifyStyle) == "sound"
-        let customSound = (UserDefaults.standard.string(forKey: Prefs.notifySound) ?? "").isEmpty == false
-            && UserDefaults.standard.string(forKey: Prefs.notifySound) != "Default"
-        if soundOnly || customSound { playSound() }
-        guard let center, !soundOnly else { return }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        if let subtitle, !subtitle.isEmpty { content.subtitle = subtitle }
-        content.body = body
-        // A custom sound is played above, as the notification can't play system sounds by name.
-        content.sound = customSound ? nil : .default
-        content.threadIdentifier = tabID.uuidString
-        content.userInfo = ["tabID": tabID.uuidString]
-        let request = UNNotificationRequest(identifier: tabID.uuidString, content: content, trigger: nil)
-        Task {
-            guard await isAuthorized(center) else { return }
-            try? await center.add(request)
+    @Published private(set) var toasts: [AlertMessage] = []
+    private var pending: [UUID: UUID] = [:]
+    private var history = AlertHistory()
+    private var quota = QuotaTracker()
+    private let defaults = UserDefaults.standard
+
+    func checkLimits(_ limits: [UsageMonitor.Limit], provider: SessionProvider) {
+        let reached = limits.filter { limit in
+            quota.update(provider.rawValue + "/" + limit.id, percent: limit.percent)
+        }
+        guard !reached.isEmpty, AlertEvent.quota.enabled() else { return }
+        // Limits are account-wide, never attribute them to an arbitrary conversation.
+        present(AlertMessage(tabID: nil, event: .quota, agent: provider.label, project: "",
+                             session: reached.map(\.label).joined(separator: ", "), detail: nil))
+    }
+
+    func post(_ message: AlertMessage) {
+        guard message.event.enabled(), let id = message.tabID,
+              history.accept(tab: id, event: message.event, detail: message.detail ?? "") else { return }
+        present(message)
+    }
+
+    func newTurn(_ id: UUID) { history.reset(id) }
+
+    private func present(_ message: AlertMessage) {
+        let style = defaults.string(forKey: Prefs.notifyStyle) ?? "banner"
+        let front = NSApp.isActive && AppDelegate.workspaceWindow?.isKeyWindow == true
+        let destination = AlertEvent.destination(
+            watching: message.tabID.map { Store.shared.isWatching($0) } ?? false,
+            front: front, inApp: defaults.object(forKey: "alert.inApp") as? Bool ?? true, style: style)
+        switch destination {
+        case .none: return
+        case .sound: playSound()
+        case .inApp:
+            if style != "silent" { playSound() }
+            toasts.removeAll { $0.tabID == message.tabID && $0.agent == message.agent }
+            toasts.insert(message, at: 0)
+            toasts = Array(toasts.prefix(3))
+            Task {
+                try? await Task.sleep(for: .seconds(8))
+                remove(message)
+            }
+        case .system:
+            guard let center else { return }
+            let key = message.tabID ?? message.id
+            pending[key] = message.id
+            Task {
+                defer { if pending[key] == message.id { pending[key] = nil } }
+                guard await isAuthorized(center), pending[key] == message.id else { return }
+                let content = UNMutableNotificationContent()
+                content.title = message.title
+                content.body = message.body(privateMode: defaults.object(forKey: "alert.private") as? Bool ?? true)
+                if style != "silent" {
+                    let sound = defaults.string(forKey: Prefs.notifySound) ?? "Default"
+                    if sound.isEmpty || sound == "Default" { content.sound = .default } else { playSound() }
+                }
+                if let id = message.tabID {
+                    content.threadIdentifier = id.uuidString
+                    content.userInfo = ["tabID": id.uuidString]
+                }
+                do {
+                    try await center.add(UNNotificationRequest(identifier: key.uuidString, content: content, trigger: nil))
+                } catch { NSLog("MultiCoding notification failed: %@", error.localizedDescription) }
+            }
         }
     }
 
-    /// Removes a session's notification from Notification Center once you've seen the session.
+    func sendTest() async -> String {
+        guard let center, await isAuthorized(center) else { return "Allow notifications for MultiCoding in System Settings." }
+        let content = UNMutableNotificationContent()
+        content.title = "MultiCoding"
+        content.body = "Test notification"
+        if defaults.string(forKey: Prefs.notifyStyle) != "silent" { content.sound = .default }
+        if let id = Store.shared.selectedTabID { content.userInfo = ["tabID": id.uuidString] }
+        do {
+            try await center.add(UNNotificationRequest(identifier: "multicoding-test", content: content, trigger: nil))
+            return "Sent to macOS. Check Notification Center or Focus if no banner appears."
+        } catch { return error.localizedDescription }
+    }
+
+    func remove(_ message: AlertMessage) { toasts.removeAll { $0.id == message.id } }
+
+    func open(_ message: AlertMessage) {
+        remove(message)
+        if let id = message.tabID { Store.shared.reveal(id) }
+        else { AppDelegate.bringForward() }
+    }
+
     func clear(tabID: UUID) {
+        pending[tabID] = nil
+        if toasts.contains(where: { $0.tabID == tabID }) { toasts.removeAll { $0.tabID == tabID } }
+        center?.removePendingNotificationRequests(withIdentifiers: [tabID.uuidString])
         center?.removeDeliveredNotifications(withIdentifiers: [tabID.uuidString])
     }
 
@@ -83,8 +150,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let raw = response.notification.request.content.userInfo["tabID"] as? String,
-              let id = UUID(uuidString: raw) else { return }
-        await MainActor.run { Store.shared.reveal(id) }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let raw = response.notification.request.content.userInfo["tabID"] as? String
+        await MainActor.run {
+            if let raw, let id = UUID(uuidString: raw) { Store.shared.reveal(id) }
+            else { AppDelegate.bringForward() }
+        }
     }
 }

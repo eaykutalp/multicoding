@@ -8,6 +8,7 @@ struct MultiCodingApp: App {
 
     init() {
         Prefs.importReleaseSettingsIfBeta()
+        AlertEvent.migrate()
         for key in ["defaultLayout", "lastLayout"] where UserDefaults.standard.string(forKey: key) == "Split View" {
             UserDefaults.standard.set(SessionLayout.chat.rawValue, forKey: key)
         }
@@ -52,7 +53,8 @@ enum Prefs {
 
     static let all = [confirmQuit, showFolderPath, sidebarWidth, usageInterval, theme, autoResume, showFiles, filesByDate,
                       filesBrowserCollapsed, previewWrapLines, panelTab, fontFamily, fontSize,
-                      notifyNeedsYou, notifyDone, notifyPrograms, notifyStyle, notifySound, welcomed,
+                      notifyNeedsYou, notifyDone, notifyPrograms, notifyStyle, notifySound, welcomed, "alert.inApp", "alert.private",
+                      "alert.failed", "alert.input", "alert.quota", "alert.command", "showAllProjects",
                       "defaultLayout", "lastLayout", "promptTemplates", "jumpKey", "gridKey"]
 
     /// A beta build (./build.sh --beta) starts out with the release app's settings, such as
@@ -76,12 +78,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.fontFamily) private var fontFamily = ""
     @AppStorage(Prefs.fontSize) private var fontSize = Fonts.defaultSize
     @AppStorage(Prefs.autoResume) private var autoResume = false
-    @AppStorage(Prefs.notifyStyle) private var notifyStyle = "banner"
-    @AppStorage(Prefs.notifySound) private var notifySound = "Default"
     @AppStorage(Prefs.previewWrapLines) private var wrapLines = true
-    @AppStorage(Prefs.notifyNeedsYou) private var notifyNeedsYou = true
-    @AppStorage(Prefs.notifyDone) private var notifyDone = false
-    @AppStorage(Prefs.notifyPrograms) private var notifyPrograms = true
 
     var body: some View {
         Form {
@@ -118,24 +115,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("Notifications") {
-                Toggle("When a session needs you", isOn: $notifyNeedsYou)
-                Toggle("When a session finishes", isOn: $notifyDone)
-                Toggle("When a program in a session sends one", isOn: $notifyPrograms)
-                Text("Only for sessions you aren't looking at. Programs send them with OSC 9 or OSC 777: set Claude Code's notification channel to ghostty (/config) to get its plugins' notifications too.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Picker("Style", selection: $notifyStyle) {
-                    Text("Banner and sound").tag("banner")
-                    Text("Sound only").tag("sound")
-                }
-                HStack {
-                    Picker("Sound", selection: $notifySound) {
-                        ForEach(Notifier.sounds, id: \.self) { Text($0).tag($0) }
-                    }
-                    Button("Play") { Notifier.shared.playSound() }.controlSize(.small)
-                }
-            }
+            AlertSettings()
         }
         .formStyle(.grouped)
         .frame(width: 510, height: 610)
@@ -154,6 +134,7 @@ private struct WindowChrome: NSViewRepresentable {
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
             guard let window else { return }
+            AppDelegate.workspaceWindow = window
             observer = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification, object: window, queue: .main
             ) { _ in
@@ -231,6 +212,9 @@ struct ContentView: View {
             if store.projectPickerOpen {
                 ProjectSwitcher(theme: theme).environmentObject(store)
             }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !store.projectPickerOpen { AlertStack(theme: theme) }
         }
         .background(WindowChrome())
         .preferredColorScheme(theme.colorScheme)
@@ -418,10 +402,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static var openWindow: OpenWindowAction?
     private let services = ServiceProvider()
 
+    @MainActor static weak var workspaceWindow: NSWindow?
+
+    @MainActor static func bringForward() {
+        openWindow?(id: "main")
+        NSApp.activate()
+        workspaceWindow?.deminiaturize(nil)
+        workspaceWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        Notifier.shared.activate()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = services
         NSUpdateDynamicServices()
-        Notifier.shared.activate()
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard Fonts.isBiggerKey(event.charactersIgnoringModifiers, event.modifierFlags) else { return event }
             Fonts.adjustSize(by: 1)

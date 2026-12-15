@@ -69,6 +69,9 @@ struct UsageView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        .onReceive(monitor.$limits) { Notifier.shared.checkLimits($0, provider: .claude) }
+        .onReceive(antigravity.$limits) { Notifier.shared.checkLimits($0, provider: .gemini) }
+        .onReceive(codex.$limits) { Notifier.shared.checkLimits($0, provider: .codex) }
         .onAppear { monitor.start() }
         .onAppear { if isGemini { antigravity.start() } }
         .onDisappear { monitor.stop(); antigravity.stop() }

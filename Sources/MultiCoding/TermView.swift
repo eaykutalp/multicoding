@@ -4,6 +4,7 @@ import SwiftUI
 
 enum TermEvent {
     case bell
+    case shellMarker(String)
     case title(String)
     case directory(String?)
     case exited
@@ -75,6 +76,10 @@ final class TermView: LocalProcessTerminalView {
         registerForDraggedTypes([.fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
         // Observed, not handled, so SwiftTerm keeps drawing OSC 9;4 progress itself.
         oscObservation = observeOscEvents { [weak self] event in
+            if event.code == 133, let marker = String(bytes: event.payload, encoding: .utf8) {
+                Task { @MainActor in self?.emit(.shellMarker(marker)) }
+                return
+            }
             guard let note = Self.notification(code: event.code, payload: event.payload) else { return }
             Task { @MainActor in self?.emit(.notification(title: note.title, body: note.body)) }
         }
