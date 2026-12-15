@@ -248,6 +248,7 @@ struct GroupHeader: View {
 
     var body: some View {
         HStack(spacing: 4) {
+            Image(systemName: group.icon).foregroundStyle(group.tint.color ?? Color.secondary)
             if store.renamingID == group.id {
                 RenameField(initial: group.name) { store.rename(group.id, to: $0) }
             } else {

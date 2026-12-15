@@ -7,6 +7,7 @@ struct QuickSwitcher: View {
     @State private var query = ""
     @FocusState private var focused: Bool
 
+    @State private var cursor = 0
     private struct Match: Identifiable {
         let tab: TabItem
         let group: TabGroup
@@ -14,31 +15,43 @@ struct QuickSwitcher: View {
     }
 
     private var matches: [Match] {
-        store.allTabs
-            .map { Match(tab: $0.tab, group: $0.group) }
-            .filter { m in
-                query.isEmpty ||
-                    "\(m.tab.name) \(m.group.name) \(store.runtime[m.tab.id]?.title ?? "")"
-                    .localizedCaseInsensitiveContains(query)
-            }
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        return store.allTabs.map { Match(tab: $0.tab, group: $0.group) }.filter { m in
+            let runtime = store.runtime[m.id]
+            let terms = [m.tab.name, m.group.name, m.group.directory ?? "", runtime?.title ?? "",
+                         store.provider(of: m.tab).label, runtime?.phase ?? "", m.tab.archived ? "archived" : ""]
+            let text = terms.joined(separator: " ")
+            return words.allSatisfy { text.localizedCaseInsensitiveContains($0) }
+        }.sorted { a, b in
+            if a.tab.archived != b.tab.archived { return !a.tab.archived }
+            if a.tab.pinned != b.tab.pinned { return a.tab.pinned }
+            return (a.tab.lastOpened ?? .distantPast) > (b.tab.lastOpened ?? .distantPast)
+        }
     }
 
     var body: some View {
+        let results = matches
         VStack(spacing: 0) {
-            TextField("Jump to session…", text: $query)
+            TextField("Find by project, agent, status or title…", text: $query)
                 .textFieldStyle(.plain)
                 .font(.title3)
                 .padding(12)
                 .focused($focused)
-                .onSubmit { if let first = matches.first { pick(first.id) } }
+                .onChange(of: query) { _, _ in cursor = 0 }
+                .onKeyPress(.downArrow) { cursor = max(0, min(cursor + 1, results.count - 1)); return .handled }
+                .onKeyPress(.upArrow) { cursor = max(0, cursor - 1); return .handled }
+                .onSubmit { if results.indices.contains(cursor) { pick(results[cursor].id) } }
             Divider()
-            List(matches) { match in
+            ScrollViewReader { proxy in
+            List(results) { match in
                 Button { pick(match.id) } label: {
                     HStack {
                         Circle()
                             .fill(store.runtime[match.id]?.statusColor ?? match.tab.color.color ?? Color.secondary.opacity(0.35))
                             .frame(width: 8, height: 8)
-                        Text(match.tab.name)
+                        ProviderIcon(provider: store.provider(of: match.tab)).frame(width: 14, height: 14)
+                        Text(match.tab.name).lineLimit(1)
+                        if match.tab.archived { Image(systemName: "archivebox") }
                         Text(match.group.name).foregroundStyle(.secondary)
                         Spacer()
                         if let line = store.runtime[match.id]?.statusLine() {
@@ -47,9 +60,12 @@ struct QuickSwitcher: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).id(match.id)
+                .listRowBackground(results.indices.contains(cursor) && results[cursor].id == match.id ? Color.accentColor.opacity(0.18) : .clear)
             }
             .listStyle(.plain)
+            .onChange(of: cursor) { _, i in if results.indices.contains(i) { proxy.scrollTo(results[i].id) } }
+            }
         }
         .frame(width: 460, height: 380)
         .onAppear { focused = true }
@@ -203,11 +219,24 @@ struct GroupEditSheet: View {
     @State private var skipAgentPermissionPrompts = false
     @State private var worktreeSetup = ""
     @State private var models: [String: String] = [:]
+    @State private var icon = "folder.fill"
+    @State private var tint = TabColor.none
 
     var body: some View {
         Form {
             Text("Project settings").font(.headline)
             TextField("Project name", text: $name)
+            HStack {
+                Picker("Icon", selection: $icon) {
+                    ForEach(["folder.fill","globe","hammer.fill","briefcase.fill","app.fill","terminal.fill","cube.fill","bolt.fill"], id: \.self) { value in
+                        Image(systemName: value).tag(value)
+                    }
+                }
+                Picker("Color", selection: $tint) {
+                    ForEach(TabColor.allCases) { color in Text(color.label).tag(color) }
+                }
+                Image(systemName: icon).foregroundStyle(tint.color ?? .secondary)
+            }
             HStack {
                 TextField("Folder", text: $directory, prompt: Text("~"))
                 Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
@@ -241,6 +270,7 @@ struct GroupEditSheet: View {
             directory = group.directory ?? ""
             useWorktrees = group.useWorktrees
             skipAgentPermissionPrompts = group.skipAgentPermissionPrompts
+            icon = group.icon; tint = group.tint
             models = group.models
             worktreeSetup = group.worktreeSetup
         }
@@ -252,6 +282,7 @@ struct GroupEditSheet: View {
             group.directory = directory.isEmpty ? nil : directory
             group.useWorktrees = useWorktrees
             group.skipAgentPermissionPrompts = skipAgentPermissionPrompts
+            group.icon = icon; group.tint = tint
             group.models = models
             group.worktreeSetup = worktreeSetup.trimmingCharacters(in: .whitespacesAndNewlines)
         }
