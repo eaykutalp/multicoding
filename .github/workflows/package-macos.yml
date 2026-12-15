@@ -8,7 +8,9 @@ permissions:
   contents: read
 jobs:
   package:
-    runs-on: macos-latest
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
@@ -37,7 +39,9 @@ jobs:
             build/SHA256SUMS.txt
   verify-0-9-3:
     if: github.event_name == 'push' && github.event.before == '752b86cddddbfe5163a12492824d0781db1a2269'
-    runs-on: macos-latest
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6

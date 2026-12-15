@@ -8,12 +8,16 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-latest
+    # Cover the older system on PRs, then the current macOS image on main.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-15' || 'macos-latest' }}
     timeout-minutes: 28
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Select Swift 6.2 on macOS 15
+        if: github.event_name == 'pull_request'
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
       - run: swift --version && swift test
         env:
           SHELL: /bin/zsh
