@@ -592,7 +592,9 @@ final class CodexManager: ObservableObject {
             completedTurns[thread] = completedID
             let failed = turn["status"] as? String == "failed"
             let error = turn["error"] as? [String: Any]
-            publish(thread, CodexStatus(state: failed ? .error : .done, detail: error?["message"] as? String))
+            let completed = turn["status"] as? String == "completed"
+            let state: TabRuntime.StatusState = failed ? .error : (completed ? .done : .idle)
+            publish(thread, CodexStatus(state: state, detail: error?["message"] as? String))
             if threads[owner] == thread {
                 onFinish?(owner, thread, matched && turn["status"] as? String == "completed")
             }

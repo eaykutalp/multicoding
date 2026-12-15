@@ -363,6 +363,7 @@ struct ChatPane: View {
     private func interrupt() {
         store.pauseQueue(tab.id)
         if provider == .codex {
+            store.suppressCompletion(tab.id)
             Task {
                 do { try await CodexManager.shared.interrupt(tab.id) }
                 catch { issue = error.localizedDescription }

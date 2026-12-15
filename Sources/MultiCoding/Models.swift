@@ -119,6 +119,12 @@ struct Worktree: Codable, Hashable {
     var repo: String
 }
 
+enum SessionOrder: String, Codable {
+    case recent, manual
+
+    static let legacyKey = CodingUserInfoKey(rawValue: "sessionSortManual")!
+}
+
 struct TabGroup: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String
@@ -135,6 +141,7 @@ struct TabGroup: Identifiable, Codable, Hashable {
     var icon = "folder.fill"
     var tint = TabColor.none
     var favorite = false
+    var sessionOrder: SessionOrder = .recent
     var models: [String: String] = [:]
     var worktreeSetup = ""
     var tabs: [TabItem] = []
@@ -158,6 +165,8 @@ struct TabGroup: Identifiable, Codable, Hashable {
         icon = try c.decodeIfPresent(String.self, forKey: .icon) ?? "folder.fill"
         tint = (try? c.decode(TabColor.self, forKey: .tint)) ?? .none
         favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        sessionOrder = (try? c.decode(SessionOrder.self, forKey: .sessionOrder))
+            ?? (decoder.userInfo[SessionOrder.legacyKey] as? SessionOrder) ?? .recent
         models = try c.decodeIfPresent([String: String].self, forKey: .models) ?? [:]
         worktreeSetup = try c.decodeIfPresent(String.self, forKey: .worktreeSetup) ?? ""
         tabs = try c.decodeIfPresent([TabItem].self, forKey: .tabs) ?? []
@@ -305,11 +314,20 @@ enum Persistence {
 
     static var backupURL: URL { directory.appendingPathComponent("workspace.json.bak") }
 
+    // Older builds used a single sidebar preference. Import it only for projects
+    // without a saved order, including when restoring the backup.
+    static func decodeWorkspace(_ data: Data, legacyManual: Bool) throws -> Workspace {
+        let decoder = JSONDecoder()
+        if legacyManual { decoder.userInfo[SessionOrder.legacyKey] = SessionOrder.manual }
+        return try decoder.decode(Workspace.self, from: data)
+    }
+
     /// Falls back to the previous save if the current file is missing or unreadable.
     static func loadWorkspace() -> Workspace? {
+        let legacyManual = UserDefaults.standard.bool(forKey: SessionOrder.legacyKey.rawValue)
         for url in [workspaceURL, backupURL] {
             if let data = try? Data(contentsOf: url),
-               let workspace = try? JSONDecoder().decode(Workspace.self, from: data),
+               let workspace = try? decodeWorkspace(data, legacyManual: legacyManual),
                !workspace.groups.isEmpty {
                 return workspace
             }

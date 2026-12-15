@@ -29,12 +29,19 @@ for arg in "$@"; do
   esac
 done
 
-swift build -c release 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | tail -20
+# Allow CI to build Apple Silicon packages on an Intel Mac. Local builds stay native.
+typeset -a build_args
+build_args=(-c release)
+if [[ "${MULTICODING_BUILD_ARCH:-}" == arm64 ]]; then
+  build_args+=(--arch arm64)
+fi
+BIN_DIR=$(swift build "${build_args[@]}" --show-bin-path)
+swift build "${build_args[@]}" 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | tail -20
 
 APP="build/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/MultiCoding "$APP/Contents/MacOS/MultiCoding"
+cp "$BIN_DIR/MultiCoding" "$APP/Contents/MacOS/MultiCoding"
 cp Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" -c "Set :CFBundleName $NAME" -c "Set :CFBundleDisplayName $NAME" \
   -c "Set :NSServices:0:NSMenuItem:default Open in $NAME" -c "Set :NSServices:0:NSPortName $NAME" "$APP/Contents/Info.plist"
@@ -46,7 +53,7 @@ if [ -e Resources/antigravity-statusline.sh ]; then
   cp Resources/antigravity-statusline.sh "$APP/Contents/Resources/"
   chmod +x "$APP/Contents/Resources/antigravity-statusline.sh"
 fi
-for bundle in .build/release/*.bundle; do
+for bundle in "$BIN_DIR"/*.bundle; do
   [ -e "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/"
 done
 # Filters a command's output like grep -v, without failing when nothing is left to print.

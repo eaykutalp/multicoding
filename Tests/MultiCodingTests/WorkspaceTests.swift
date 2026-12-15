@@ -2,6 +2,29 @@ import XCTest
 @testable import MultiCoding
 
 final class WorkspaceTests: XCTestCase {
+    func testLegacySessionOrderAppliesOnlyToExistingProjectsWithoutAnOrder() throws {
+        let data = Data(#"{"groups":[{"name":"Old"},{"name":"Saved","sessionOrder":"recent"}]}"#.utf8)
+        let manual = try Persistence.decodeWorkspace(data, legacyManual: true)
+        XCTAssertEqual(manual.groups.map(\.sessionOrder), [.manual, .recent])
+        let recent = try Persistence.decodeWorkspace(data, legacyManual: false)
+        XCTAssertEqual(recent.groups.map(\.sessionOrder), [.recent, .recent])
+        XCTAssertEqual(TabGroup(name: "New").sessionOrder, .recent)
+    }
+
+    func testProjectOrdersRoundTripWithoutMovingSessions() throws {
+        var first = TabGroup(name: "First", tabs: [TabItem(name: "B"), TabItem(name: "A")])
+        first.tabs[0].archived = true
+        first.sessionOrder = .manual
+        let second = TabGroup(name: "Second", tabs: [TabItem(name: "C")])
+        let workspace = Workspace(groups: [first, second], selectedTabID: first.tabs[1].id)
+        let data = try JSONEncoder().encode(workspace)
+        for legacyManual in [true, false] {
+            let loaded = try Persistence.decodeWorkspace(data, legacyManual: legacyManual)
+            XCTAssertEqual(loaded.groups, workspace.groups)
+            XCTAssertEqual(loaded.selectedTabID, workspace.selectedTabID)
+        }
+    }
+
     func testDormantAndBusySessions() {
         var state = TabRuntime(provider: .codex)
         XCTAssertFalse(state.live)

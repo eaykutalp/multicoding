@@ -10,7 +10,10 @@ extension UUID: Identifiable {
 final class Store: ObservableObject {
     static let shared = Store()
 
-    @Published var focusProject: UUID?
+    @Published var projectPickerOpen = false
+    @Published var focusProject: UUID? {
+        didSet { UserDefaults.standard.set(focusProject == nil, forKey: "showAllProjects") }
+    }
     @Published var grid = false
     @Published var diagnostics: [String] = []
     @Published var queues: [UUID: MessageQueue] = [:]
@@ -120,6 +123,11 @@ final class Store: ObservableObject {
         } else {
             selectedTabID = groups.flatMap(\.tabs).first(where: { !$0.archived })?.id
         }
+        if !UserDefaults.standard.bool(forKey: "showAllProjects") {
+            focusProject = groups.first(where: { group in
+                group.tabs.contains { $0.id == selectedTabID }
+            })?.id ?? groups.first?.id
+        }
         if repairedSessionNames {
             Persistence.save(Workspace(groups: groups, selectedTabID: selectedTabID))
         }
@@ -138,7 +146,7 @@ final class Store: ObservableObject {
 
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             DispatchQueue.main.async {
-                if let id = Store.shared.selectedTabID { Store.shared.clearAttention(id) }
+                if let id = Store.shared.selectedTabID, Store.shared.isWatching(id) { Store.shared.clearAttention(id) }
             }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
@@ -160,6 +168,7 @@ final class Store: ObservableObject {
         }
         CodexManager.shared.onThreadChange = { [weak self] id, thread in
             self?.pauseQueue(id)
+            Notifier.shared.clear(tabID: id)
             self?.updateTab(id) { $0.codexThreadID = thread }
             self?.save()
         }
@@ -243,6 +252,8 @@ final class Store: ObservableObject {
 
     @discardableResult
     private func makeTerminal(tab: TabItem, group: TabGroup, command: String? = nil) -> TermView {
+        commands[tab.id] = nil
+        stopped.remove(tab.id)
         let view = TermView(tabID: tab.id)
         terminals[tab.id] = view
         // A replaced view (restart) still reports its exit; only the current one may update the tab.
@@ -390,7 +401,8 @@ final class Store: ObservableObject {
             } catch {
                 guard !Task.isCancelled, let self, let view, self.terminals[tab.id] === view else { return }
                 self.log(tab.id, error.localizedDescription)
-                self.update(tab.id) { $0.connecting = false; $0.agentConnected = false; $0.busy = false; $0.statusState = .error; $0.statusDetail = error.localizedDescription }
+                self.update(tab.id) { $0.connecting = false; $0.agentConnected = false; $0.busy = false }
+                self.applyStatus(.error, kind: nil, message: error.localizedDescription, children: [], for: tab.id)
             }
         }
     }
@@ -469,6 +481,7 @@ final class Store: ObservableObject {
     /// Interrupts whatever runs in the shell, like Ctrl-C. Sent twice because Claude Code
     /// asks for a second Ctrl-C to exit. The shell itself stays at its prompt.
     func stop(_ id: UUID) {
+        suppressCompletion(id)
         pauseQueue(id)
         if runtime[id]?.connecting == true { kill(id); return }
         if runtime[id]?.provider == .codex {
@@ -515,6 +528,7 @@ final class Store: ObservableObject {
 
     /// Force-kills the session's whole process tree; the tab shows as exited.
     func kill(_ id: UUID) {
+        suppressCompletion(id)
         closeCodex(id)
         guard let view = terminals[id] else { return }
         killTree(view)
@@ -821,6 +835,11 @@ final class Store: ObservableObject {
     }
 
     func openFolderPanel() {
+        if projectPickerOpen {
+            projectPickerOpen = false
+            DispatchQueue.main.async { self.openFolderPanel() }
+            return
+        }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -828,10 +847,24 @@ final class Store: ObservableObject {
         panel.prompt = "Open"
         guard panel.runModal() == .OK else { return }
         panel.urls.forEach { openFolder($0.path) }
+        if let group = selectedGroup { focusProject = group.id; grid = false }
+    }
+
+    private var commands: [UUID: LongCommand] = [:]
+    private var stopped: Set<UUID> = []
+
+    func suppressCompletion(_ id: UUID) {
+        commands[id] = nil
+        stopped.insert(id)
     }
 
     private func handle(_ event: TermEvent, for id: UUID) {
         switch event {
+        case .shellMarker(let value):
+            guard let provider = runtime[id]?.provider, provider == .shell || provider == .custom else { return }
+            if let code = commands[id, default: LongCommand()].marker(value) {
+                notify(id, event: .command, detail: "Exit status " + String(code))
+            }
         case .bell:
             if !isWatching(id) { update(id) { $0.needsAttention = true } }
         case .title(let title):
@@ -860,54 +893,61 @@ final class Store: ObservableObject {
         case .notification(let title, let body):
             guard !isWatching(id) else { return }
             update(id) { $0.needsAttention = true }
-            if UserDefaults.standard.object(forKey: Prefs.notifyPrograms) as? Bool ?? true {
-                notify(id, subtitle: title, body: body)
-            }
+            notify(id, event: .program, detail: [title, body].compactMap { $0 }.joined(separator: " · "))
         }
     }
 
     private func applyStatus(_ state: TabRuntime.StatusState?, kind: String?, message: String?, children: [TabRuntime.StatusChild], for id: UUID) {
         let previous = runtime[id]?.statusState
+        let priorEvent = AlertEvent.status(previous, kind: runtime[id]?.statusKind)
+        let event = AlertEvent.status(state, kind: kind)
+        let changed = event != priorEvent || (state == .blocked && message != runtime[id]?.statusDetail)
+        if state == .working && previous != .working && previous != .blocked {
+            stopped.remove(id)
+            Notifier.shared.newTurn(id)
+        }
+        let suppressed = stopped.contains(id) && (state == .done || state == .error)
+        let elapsed = runtime[id]?.workingSince.map { max(0, Int(Date().timeIntervalSince($0))) }
         if state == .error { pauseQueue(id) }
         update(id) {
-            if state == .working && previous != .working { $0.workingSince = Date() }
-            if state != .working { $0.workingSince = nil }
+            if state == .working && $0.workingSince == nil { $0.workingSince = Date() }
+            if state != .working && state != .blocked { $0.workingSince = nil }
             $0.statusState = state; $0.statusKind = kind; $0.statusDetail = message; $0.statusChildren = children
-            if state == .blocked || state == .done, !isWatching(id) { $0.needsAttention = true }
+            if changed && event != nil && !suppressed && !isWatching(id) { $0.needsAttention = true }
         }
-        if state != previous { notifyStatusChange(id) }
-    }
-
-    /// Notifies when a session you aren't looking at starts waiting on you, or finishes.
-    /// Only on a change of state, so a session that stays blocked notifies once.
-    private func notifyStatusChange(_ id: UUID) {
-        guard !isWatching(id), let rt = runtime[id], let state = rt.statusState else { return }
-        let enabled: Bool
-        switch state {
-        case .blocked: enabled = UserDefaults.standard.object(forKey: Prefs.notifyNeedsYou) as? Bool ?? true
-        case .done, .error: enabled = UserDefaults.standard.bool(forKey: Prefs.notifyDone)
-        case .idle, .working: enabled = false
+        if changed && !suppressed, let event {
+            let detail = event == .done ? elapsed.map { "\($0 / 60)m \($0 % 60)s" } : message
+            notify(id, event: event, detail: detail)
         }
-        guard enabled, let line = rt.statusLine(showFolder: false) else { return }
-        notify(id, body: line)
     }
 
-    /// The session's name as the title, its project (or the program's own title) under it.
-    private func notify(_ id: UUID, subtitle: String? = nil, body: String) {
-        guard let tab = tab(id) else { return }
-        Notifier.shared.post(tabID: id, title: tab.name, subtitle: subtitle ?? group(containing: id)?.name, body: body)
+    private func notify(_ id: UUID, event: AlertEvent, detail: String?) {
+        guard let tab = tab(id), let group = group(containing: id), !tab.archived, !isWatching(id) else { return }
+        Notifier.shared.post(AlertMessage(tabID: id, event: event, agent: provider(of: tab).label,
+            project: group.name, session: tab.name, detail: detail, conversation: AlertRoute.key(for: tab, in: group)))
     }
 
-    /// Brings MultiCoding forward on a session, e.g. from a click on its notification.
-    func reveal(_ id: UUID) {
-        guard tab(id) != nil else { return }
-        AppDelegate.openWindow?(id: "main")
-        NSApp.activate()
+    /// Select the existing tab, even from Grid or All Projects. Never create or
+    /// restart a session for an obsolete notification.
+    func reveal(_ id: UUID, conversation: String? = nil) {
+        AppDelegate.bringForward()
+        let route = AlertRoute(tabID: id, conversation: conversation)
+        guard let project = route.project(in: groups) else {
+            Notices.shared.post("Session unavailable", detail: "This session changed, closed or was archived.", isError: false)
+            return
+        }
+        projectPickerOpen = false
+        showQuickSwitcher = false
+        showRecentSessions = false
+        grid = false
+        focusProject = project
         selectedTabID = id
+        clearAttention(id)
     }
 
-    private func isWatching(_ id: UUID) -> Bool {
-        selectedTabID == id && NSApp.isActive && NSApp.keyWindow != nil
+    func isWatching(_ id: UUID) -> Bool {
+        selectedTabID == id && !grid && !projectPickerOpen && NSApp.isActive
+            && AppDelegate.workspaceWindow?.isKeyWindow == true
     }
 
     /// Flags a session for something that happened outside its terminal, like its pull
@@ -1010,6 +1050,8 @@ final class Store: ObservableObject {
             killTree(view)
             view.removeFromSuperview()
         }
+        commands[id] = nil; stopped.remove(id)
+        Notifier.shared.newTurn(id)
         queues[id] = nil
         attachments[id] = nil; drafts[id] = nil; modes[id] = nil
         runtime[id] = nil

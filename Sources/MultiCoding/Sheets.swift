@@ -221,6 +221,7 @@ struct GroupEditSheet: View {
     @State private var models: [String: String] = [:]
     @State private var icon = "folder.fill"
     @State private var tint = TabColor.none
+    @State private var sessionOrder = SessionOrder.recent
 
     var body: some View {
         Form {
@@ -237,6 +238,10 @@ struct GroupEditSheet: View {
                 }
                 Image(systemName: icon).foregroundStyle(tint.color ?? .secondary)
             }
+            Picker("Session order", selection: $sessionOrder) {
+                Text("Recent").tag(SessionOrder.recent)
+                Text("Manual").tag(SessionOrder.manual)
+            }.pickerStyle(.menu)
             HStack {
                 TextField("Folder", text: $directory, prompt: Text("~"))
                 Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
@@ -271,6 +276,7 @@ struct GroupEditSheet: View {
             useWorktrees = group.useWorktrees
             skipAgentPermissionPrompts = group.skipAgentPermissionPrompts
             icon = group.icon; tint = group.tint
+            sessionOrder = group.sessionOrder
             models = group.models
             worktreeSetup = group.worktreeSetup
         }
@@ -283,6 +289,7 @@ struct GroupEditSheet: View {
             group.useWorktrees = useWorktrees
             group.skipAgentPermissionPrompts = skipAgentPermissionPrompts
             group.icon = icon; group.tint = tint
+            group.sessionOrder = sessionOrder
             group.models = models
             group.worktreeSetup = worktreeSetup.trimmingCharacters(in: .whitespacesAndNewlines)
         }
