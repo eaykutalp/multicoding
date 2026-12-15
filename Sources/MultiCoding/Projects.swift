@@ -108,8 +108,6 @@ struct ProjectSessions: View {
     let project: TabGroup
     @State private var expanded = false
 
-    @AppStorage("sessionSortManual") private var manual = false
-
     @ViewBuilder private func section(_ title: String, _ tabs: [TabItem]) -> some View {
         if !tabs.isEmpty { Section(title + "  ·  " + String(tabs.count)) {
             ForEach(tabs) { tab in
@@ -126,11 +124,7 @@ struct ProjectSessions: View {
         List(selection: $store.selectedTabID) {
             GroupHeader(group: project).selectionDisabled()
             if !project.isCollapsed {
-                Picker("Order", selection: $manual) {
-                    Text("Recent").tag(false)
-                    Text("Manual").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).selectionDisabled()
-                if manual {
+                if project.sessionOrder == .manual {
                     let visible = project.tabs.filter { !$0.archived }
                     ForEach(visible) { tab in
                         TabRow(tab: tab).tag(tab.id).contextMenu { TabMenu(tab: tab, groupID: project.id) }
