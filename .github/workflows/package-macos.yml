@@ -1,0 +1,35 @@
+name: Build MultiCoding DMG
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [Info.plist]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Package and verify the standard app
+        run: |
+          zsh build.sh --dist --no-notarize
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/MultiCoding.app/Contents/Info.plist)" = com.emreaykutalp.multicoding
+          test "$(uname -m)" = arm64
+          codesign --verify --deep --strict build/MultiCoding.app
+          hdiutil verify build/MultiCoding-*.dmg
+          unzip -tq build/MultiCoding-*.zip
+          cd build
+          shasum -a 256 MultiCoding-*.dmg MultiCoding-*.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MultiCoding-macOS-arm64
+          retention-days: 90
+          if-no-files-found: error
+          path: |
+            build/MultiCoding-*.dmg
+            build/MultiCoding-*.zip
+            build/SHA256SUMS.txt
