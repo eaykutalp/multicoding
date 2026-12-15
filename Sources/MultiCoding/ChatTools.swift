@@ -29,7 +29,10 @@ struct MessageQueue {
     private(set) var items: [PendingMessage] = []
     private(set) var sending: UUID?
     var paused = false
-    mutating func add(_ item: PendingMessage) { items.append(item) }
+    mutating func add(_ item: PendingMessage) {
+        guard !items.contains(where: { $0.id == item.id }) else { return }
+        items.append(item)
+    }
     mutating func remove(_ id: UUID) {
         guard sending != id else { return }
         items.removeAll { $0.id == id }

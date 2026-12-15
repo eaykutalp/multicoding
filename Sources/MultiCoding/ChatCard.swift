@@ -36,6 +36,13 @@ struct ChatCard: View {
                         }
                     }
                 }
+                if entry.kind == .assistant {
+                    let details = [entry.model, entry.tokens.map { "\($0.formatted()) output tokens" },
+                                   entry.seconds.map { String(format: "%.1f s", $0) }].compactMap { $0 }
+                    if !details.isEmpty {
+                        Text(details.joined(separator: "  ·  ")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             .font(.system(size: 15)).textSelection(.enabled)
             .padding(.horizontal, entry.kind == .user ? 15 : 0)
@@ -57,7 +64,11 @@ struct ChatCard: View {
         case .changes, .command, .output:
             DisclosureGroup {
                 ScrollView([.horizontal, .vertical]) {
-                    Text(verbatim: entry.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    if entry.kind == .changes {
+                        InlinePatch(text: entry.text)
+                    } else {
+                        Text(verbatim: entry.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }
                 }.frame(maxHeight: 240)
                 if entry.kind == .changes { Button("Review line changes", action: diff) }
             } label: {
@@ -99,5 +110,23 @@ struct ChatCard: View {
         }
         result += AttributedString(String(code[start...]))
         return result
+    }
+}
+
+private struct InlinePatch: View {
+    let text: String
+    var body: some View {
+        let lines = text.components(separatedBy: "\n")
+        LazyVStack(alignment: .leading, spacing: 1) {
+            ForEach(lines.indices, id: \.self) { index in
+                let line = lines[index]
+                let tint: Color = line.hasPrefix("+") ? .green : line.hasPrefix("-") ? .red :
+                    line.hasPrefix("@@") ? .blue : .primary
+                Text(verbatim: line.isEmpty ? " " : line).foregroundStyle(tint)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(tint.opacity(0.09))
+            }
+        }.font(.system(.caption, design: .monospaced)).textSelection(.enabled)
     }
 }

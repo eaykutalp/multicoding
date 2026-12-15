@@ -48,6 +48,7 @@ final class CodexManager: ObservableObject {
     private var connections: [UUID: CodexConnection] = [:]
     private let catalog = CodexConnection()
     var onFinish: ((UUID, String, Bool) -> Void)?
+    private var observedTurns: [String: String] = [:]
     private var submitting: Set<UUID> = []
     var onThreadChange: ((UUID, String) -> Void)?
     var onStatus: ((UUID, CodexStatus) -> Void)?
@@ -94,6 +95,26 @@ final class CodexManager: ObservableObject {
         } catch { feed.issue = error.localizedDescription }
     }
 
+    func exportRows(tab: UUID, expected: String) async throws -> [ChatEntry] {
+        guard let connection = connections[tab], threads[tab] == expected else { throw CodexError.disconnected }
+        var rows = [ChatEntry](), cursor: String?
+        var seen = Set<String>(), ids = Set<String>()
+        repeat {
+            var params: [String: Any] = ["threadId": expected, "limit": 50, "sortDirection": "desc"]
+            if let cursor { params["cursor"] = cursor }
+            let page = try await connection.request("thread/items/list", params: params)
+            guard connection === connections[tab], threads[tab] == expected,
+                  let data = page["data"] as? [[String: Any]] else { throw CodexError.disconnected }
+            for record in data {
+                if let item = record["item"] as? [String: Any], let entry = ChatEntry.codex(item),
+                   ids.insert(entry.id).inserted { rows.append(entry) }
+            }
+            cursor = page["nextCursor"] as? String
+            if let cursor, !seen.insert(cursor).inserted { throw CodexError.server("Repeated conversation page.") }
+        } while cursor != nil
+        return Array(rows.reversed())
+    }
+
     func modelNames(tab: UUID) async -> [String] {
         guard let connection = connections[tab], connection.isReady,
               let result = try? await connection.request("model/list", params: [:]),
@@ -120,6 +141,7 @@ final class CodexManager: ObservableObject {
         if let turn = reply["turn"] as? [String: Any], let id = turn["id"] as? String,
            connections[tab] === connection, threads[tab] == expected, completedTurns[expected] != id,
            turns[expected] == nil {
+            observedTurns[expected] = id
             turns[expected] = id
             publish(expected, CodexStatus(state: .working))
         }
@@ -349,6 +371,7 @@ final class CodexManager: ObservableObject {
         let ids = Set((threads[tabID].map { [$0] } ?? []) + (agents[tabID] ?? []).map(\.id))
         answering = answering.filter { !ids.contains($0.threadID) }
         for id in ids {
+            observedTurns[id] = nil
             approvals[id] = nil; turns[id] = nil; status[id] = nil; completedTurns[id] = nil; agentOwners[id] = nil
         }
         agents[tabID] = nil
@@ -522,6 +545,8 @@ final class CodexManager: ObservableObject {
             }
         case "turn/started":
             guard let thread, let turn = params["turn"] as? [String: Any], let id = turn["id"] as? String else { return }
+            guard completedTurns[thread] != id else { return }
+            observedTurns[thread] = id
             turns[thread] = id
             approvals[thread] = nil
             publish(thread, CodexStatus(state: .working))
@@ -530,7 +555,8 @@ final class CodexManager: ObservableObject {
             let completedID = turn["id"] as? String
             if let completedID, completedTurns[thread] == completedID { return }
             if let active = turns[thread], active != completedID { return }
-            let matched = completedID != nil && turns[thread] == completedID
+            if let expected = observedTurns[thread], expected != completedID { return }
+            let matched = completedID != nil && observedTurns.removeValue(forKey: thread) == completedID
             turns[thread] = nil; approvals[thread] = nil
             completedTurns[thread] = completedID
             let failed = turn["status"] as? String == "failed"

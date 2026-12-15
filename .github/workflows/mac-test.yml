@@ -1,7 +1,7 @@
 name: macOS tests
 on:
   push:
-    branches: [codex/chat-cleanup, main]
+    branches: [codex/workspace-interactions, main]
   pull_request:
     branches: [main]
 permissions:
@@ -18,17 +18,17 @@ jobs:
         env:
           SHELL: /bin/zsh
       - name: Build isolated beta
-        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/chat-cleanup'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/workspace-interactions'
         run: zsh build.sh --beta --dist --no-notarize
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/chat-cleanup'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/workspace-interactions'
         with:
           name: MultiCoding-Beta
           path: build/MultiCoding-Beta-*.dmg
           if-no-files-found: error
           retention-days: 14
       - name: Verify Codex resume against a temporary home
-        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/chat-cleanup'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/workspace-interactions'
         env:
           SHELL: /bin/zsh
           MULTICODING_CODEX_INTEGRATION: '1'

@@ -13,6 +13,13 @@ struct ChatPane: View {
     @FocusState private var searchFocus: Bool
     @State private var query = ""
     @State private var sending = false
+    @State private var exporting = false
+    @State private var dismissedToken: String?
+    private var token: String? { CompletionItem.token(draft) }
+    private var hasDraft: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty }
+    private var canQueue: Bool { !sending && hasDraft && store.scope(tab.id) != nil && !runtime.connecting }
+    private var shouldQueue: Bool { runtime.statusState == .working || runtime.statusState == .blocked || store.queues[tab.id]?.sending != nil }
+
     @State private var following = true
     @State private var issue: String?
     @State private var models: [String] = []
@@ -63,13 +70,17 @@ struct ChatPane: View {
                     Button("Dismiss") { issue = nil; feed.issue = nil }
                 }.font(.caption).padding(8)
             }
+            PendingBar(tab: tab.id, restore: restore, emptyDraft: !hasDraft && !sending)
             composer
         }
         .onAppear {
             draft = store.drafts[tab.id] ?? ""
             files = store.attachments[tab.id] ?? []
         }
-        .onChange(of: draft) { _, value in store.drafts[tab.id] = value }
+        .onChange(of: draft) { _, value in
+            store.drafts[tab.id] = value
+            dismissedToken = nil
+        }
         .onChange(of: files) { _, value in store.attachments[tab.id] = value }
         .onDisappear { CodexManager.shared.detachFeed(feed, tab: tab.id) }
         .task(id: runtime.agentConnected) { await monitor() }
@@ -114,7 +125,7 @@ struct ChatPane: View {
                         } else if let row = block.items.first { card(row) }
                     }
                     if runtime.statusState == .working {
-                        HStack { ProgressView().controlSize(.small); Text(runtime.phase).foregroundStyle(.secondary) }
+                        WorkIndicator(since: runtime.workingSince)
                     }
                     Color.clear.frame(height: 1).id("end")
                 }.background(TimelineMarker()).frame(maxWidth: 780).padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity)
@@ -178,53 +189,136 @@ struct ChatPane: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let token, token != dismissedToken {
+                CompletionList(token: token, root: store.directory(of: tab).map { URL(fileURLWithPath: $0) }, provider: provider) { item in
+                    guard CompletionItem.token(draft) == token else { return }
+                    draft = String(draft.dropLast(token.count)) + item.insertion + " "
+                    typing = true
+                }
+            }
             if !files.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
                         ForEach(files.indices, id: \.self) { i in
-                            Button { files.remove(at: i) } label: { Label(files[i].lastPathComponent, systemImage: "xmark.circle") }
+                            AttachedFile(url: files[i]) {
+                                if files.indices.contains(i) { files.remove(at: i) }
+                            }
                         }
                     }
                 }
             }
             TextField("Ask for changes or describe a task…", text: $draft, axis: .vertical)
                 .focused($typing).lineLimit(2...10).textFieldStyle(.plain).font(.system(size: 15)).disabled(sending)
-                .onKeyPress(keys: [.return], phases: .down) { press in
-                    if press.modifiers.contains(.shift) { return .ignored }
-                    if canSend { submit() }
+                .onKeyPress(.escape) {
+                    guard let token else { return .ignored }
+                    dismissedToken = token
                     return .handled
                 }
-            HStack(spacing: 12) {
-                Button {
-                    let panel = NSOpenPanel()
-                    panel.allowsMultipleSelection = true
-                    if panel.runModal() == .OK { files += panel.urls }
-                } label: { Image(systemName: "paperclip") }.help("Attach files")
-                Menu {
-                    ForEach(templates.split(separator: "\n").map(String.init), id: \.self) { prompt in
-                        Button(String(prompt.prefix(55))) { draft = prompt + "\n" + draft }
-                    }
-                } label: { Image(systemName: "text.badge.plus") }.menuStyle(.borderlessButton).fixedSize()
-                modelControl
-                Spacer()
-                Button { searching.toggle(); query = "" } label: { Image(systemName: "magnifyingglass") }
-                    .keyboardShortcut("f").help("Search conversation")
-                if !feed.usage.isEmpty {
-                    Image(systemName: "chart.pie").foregroundStyle(.secondary).help(feed.usage)
+                .onKeyPress(keys: [.return], phases: .down) { press in
+                    if press.modifiers.contains(.shift) { return .ignored }
+                    if shouldQueue { enqueue() } else if canSend { submit() }
+                    return .handled
                 }
-                if runtime.statusState == .working && !runtime.connecting {
-                    Button { interrupt() } label: { Image(systemName: "stop.circle.fill").font(.title2) }.help("Stop generating")
-                } else {
-                    Button { submit() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                        .foregroundStyle(canSend ? Color.accentColor : Color.secondary).disabled(!canSend).help("Send")
-                }
-            }.buttonStyle(.plain)
+            GeometryReader { area in
+                ScrollView(.horizontal, showsIndicators: false) { toolbar.frame(minWidth: area.size.width) }
+            }.frame(height: 28)
         }.padding(14).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).stroke(targeted ? Color.accentColor : typing ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.28)))
             .frame(maxWidth: 780).padding(14)
     }
 
+    private var toolbar: some View {
+        HStack(spacing: 12) {
+            Button {
+                let panel = NSOpenPanel()
+                panel.allowsMultipleSelection = true
+                panel.canChooseDirectories = true
+                if panel.runModal() == .OK { files += panel.urls }
+            } label: { Image(systemName: "paperclip") }.help("Attach files or folders")
+            Menu {
+                Button("Reference file or folder") { draft += " @"; typing = true }
+                Button("Commands and skills") { draft += " /"; typing = true }
+                Divider()
+                ForEach(templates.split(separator: "\n").map(String.init), id: \.self) { prompt in
+                    Button(String(prompt.prefix(55))) { draft = prompt + "\n" + draft; typing = true }
+                }
+            } label: { Image(systemName: "text.badge.plus") }.menuStyle(.borderlessButton).fixedSize()
+            modelControl.frame(maxWidth: 165)
+            SessionOptions(tab: tab, provider: provider, export: exportChat, enqueue: enqueue, canQueue: canQueue)
+            if tab.effort != .automatic && provider != .gemini {
+                Text(tab.effort.rawValue).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button { searching.toggle(); query = "" } label: { Image(systemName: "magnifyingglass") }
+                .keyboardShortcut("f").help("Search conversation")
+            ContextMeter(usage: feed.usage, fraction: feed.fraction)
+            if exporting { ProgressView().controlSize(.small) }
+            if shouldQueue && canQueue {
+                Button(action: enqueue) { Image(systemName: "text.badge.plus").font(.title3) }.help("Queue message")
+            }
+            if runtime.statusState == .working && !runtime.connecting {
+                Button(action: interrupt) { Image(systemName: "stop.circle.fill").font(.title2) }.help("Stop generating")
+            } else {
+                Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                    .foregroundStyle(canSend && !shouldQueue ? Color.accentColor : Color.secondary)
+                    .disabled(!canSend || shouldQueue).help("Send")
+            }
+        }.buttonStyle(.plain)
+    }
+
+    private func restore(_ message: PendingMessage) {
+        guard !hasDraft, message.scope == store.scope(tab.id),
+              store.queues[tab.id]?.sending != message.id else { return }
+        store.pauseQueue(tab.id)
+        store.queues[tab.id]?.remove(message.id)
+        draft = message.text
+        files = message.files
+        typing = true
+    }
+
+    private func enqueue() {
+        guard canQueue, let target = store.scope(tab.id) else { return }
+        let item = PendingMessage(scope: target, text: draft, files: files, model: model,
+                                  effort: tab.effort, readOnly: tab.readOnly)
+        if store.queues[tab.id]?.items.isEmpty != false { store.queues[tab.id] = MessageQueue() }
+        store.queues[tab.id]?.add(item)
+        if target.provider != .codex || runtime.statusState != .working { store.pauseQueue(tab.id) }
+        draft = ""; files = []
+    }
+
+    private func exportChat() {
+        guard !exporting else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = tab.name.replacingOccurrences(of: "/", with: "-") + ".md"
+        panel.message = "Includes messages and tool output. Check for sensitive content before sharing."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        exporting = true
+        Task {
+            defer { exporting = false }
+            do {
+                var rows = feed.entries
+                if provider == .codex, let thread = tab.codexThreadID {
+                    guard runtime.agentConnected else { throw CodexError.disconnected }
+                    rows = try await CodexManager.shared.exportRows(tab: tab.id, expected: thread)
+                } else if provider == .claude || provider == .gemini {
+                    let reader = LocalChatReader()
+                    let session = provider == .claude ? tab.claudeSessionID : tab.antigravityConversationID.flatMap(UUID.init(uuidString:))
+                    if let session {
+                        rows = try await reader.exportRows(session, antigravity: provider == .gemini)
+                    }
+                }
+                guard !rows.isEmpty else { throw CodexError.server("No recorded conversation to export.") }
+                let title = tab.name, label = provider.label
+                try await Task.detached(priority: .utility) { [rows] in
+                    let value = ChatExport.markdown(title: title, agent: label, entries: rows)
+                    try value.write(to: url, atomically: true, encoding: .utf8)
+                }.value
+            } catch { issue = error.localizedDescription }
+        }
+    }
+
     private func interrupt() {
+        store.pauseQueue(tab.id)
         if provider == .codex {
             Task {
                 do { try await CodexManager.shared.interrupt(tab.id) }
@@ -287,7 +381,7 @@ struct ChatPane: View {
     }
 
     private func submit() {
-        guard canSend else { return }
+        guard canSend, !shouldQueue else { return }
         let text = draft, urls = files
         issue = nil
         sending = true
@@ -296,7 +390,8 @@ struct ChatPane: View {
             do {
                 if provider == .codex {
                     guard let thread = tab.codexThreadID else { throw CodexError.disconnected }
-                    try await CodexManager.shared.send(text, files: urls, tab: tab.id, expected: thread, model: model)
+                    feed.currentModel = model.isEmpty ? nil : model
+                    try await CodexManager.shared.send(text, files: urls, tab: tab.id, expected: thread, model: model, effort: tab.effort)
                 } else {
                     let sample = await Task.detached(priority: .userInitiated) { ProcessSample.capture() }.value
                     guard isInteractive(sample), store.terminalPIDs[tab.id] == terminal.process.shellPid,

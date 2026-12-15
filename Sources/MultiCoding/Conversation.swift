@@ -114,6 +114,21 @@ actor LocalChatReader {
     private var partial = Data()
     private var rows: [ChatEntry] = []
 
+    func exportRows(_ session: UUID, antigravity: Bool) async throws -> [ChatEntry] {
+        _ = read(session, antigravity: antigravity)
+        guard let file else { return [] }
+        var result: [ChatEntry] = []
+        for try await line in file.lines {
+            let data = Data(line.utf8)
+            if antigravity {
+                if let row = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    result.append(contentsOf: ChatEntry.antigravity(row))
+                }
+            } else { result.append(contentsOf: ChatEntry.claude(data)) }
+        }
+        return result
+    }
+
     func read(_ session: UUID, antigravity: Bool = false, home: String = NSHomeDirectory()) -> [ChatEntry] {
         if file == nil && antigravity {
             file = URL(fileURLWithPath: home + "/.gemini/antigravity-cli/brain/")
