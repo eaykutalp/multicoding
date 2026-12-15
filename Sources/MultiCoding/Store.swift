@@ -1137,7 +1137,7 @@ final class Store: ObservableObject {
     }
 
     func selectRelative(_ offset: Int) {
-        let tabs = allTabs.filter { !$0.tab.archived }.map(\.tab.id)
+        let tabs = allTabs.filter { !$0.tab.archived && (focusProject == nil || $0.group.id == focusProject) }.map(\.tab.id)
         guard !tabs.isEmpty else { return }
         let current = selectedTabID.flatMap(tabs.firstIndex(of:)) ?? 0
         selectedTabID = tabs[(current + offset + tabs.count) % tabs.count]

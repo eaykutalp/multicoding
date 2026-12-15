@@ -41,14 +41,15 @@ struct SessionSurface: View {
         } else {
             VStack(spacing: 0) {
                 HStack {
-                    Picker("View", selection: Binding(get: { layout }, set: { mode in
-                        store.modes[tab.id] = mode.rawValue
-                        previous = mode.rawValue
-                    })) {
-                        ForEach(SessionLayout.allCases) { mode in
-                            Label(mode.rawValue, systemImage: mode.symbol).tag(mode)
-                        }
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    ForEach(SessionLayout.allCases) { mode in
+                        Button {
+                            store.modes[tab.id] = mode.rawValue
+                            previous = mode.rawValue
+                        } label: {
+                            Image(systemName: mode.symbol).frame(width: 29, height: 23)
+                                .background(layout == mode ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        }.buttonStyle(.plain).help(mode.rawValue).accessibilityLabel(mode.rawValue)
+                    }
                     Spacer()
                     if runtime.connecting {
                         ProgressView().controlSize(.small)

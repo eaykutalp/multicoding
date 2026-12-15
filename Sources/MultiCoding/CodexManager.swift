@@ -92,7 +92,14 @@ final class CodexManager: ObservableObject {
         } catch { feed.issue = error.localizedDescription }
     }
 
-    func send(_ text: String, files: [URL], tab: UUID, expected: String) async throws {
+    func modelNames(tab: UUID) async -> [String] {
+        guard let connection = connections[tab], connection.isReady,
+              let result = try? await connection.request("model/list", params: [:]),
+              let rows = result["data"] as? [[String: Any]] else { return [] }
+        return rows.compactMap { ($0["model"] ?? $0["id"]) as? String }
+    }
+
+    func send(_ text: String, files: [URL], tab: UUID, expected: String, model: String = "") async throws {
         guard let connection = connections[tab], threads[tab] == expected, connection.isReady,
               turns[expected] == nil, approval(for: tab) == nil else { throw CodexError.server("Wait for Codex to be ready.") }
         var input = [[String: String]]()
@@ -103,7 +110,9 @@ final class CodexManager: ObservableObject {
             } else { prompt += "\n" + file.path }
         }
         if !prompt.isEmpty { input.insert(["type": "text", "text": prompt], at: 0) }
-        _ = try await connection.request("turn/start", params: ["threadId": expected, "input": input])
+        var params: [String: Any] = ["threadId": expected, "input": input]
+        if !model.isEmpty { params["model"] = model }
+        _ = try await connection.request("turn/start", params: params)
     }
 
     init() {}

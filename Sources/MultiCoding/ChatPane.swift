@@ -15,7 +15,11 @@ struct ChatPane: View {
     @State private var sending = false
     @State private var following = true
     @State private var issue: String?
-    @State private var resource = ""
+    @State private var models: [String] = []
+    @State private var picking = false
+    @State private var modelInput = ""
+    @FocusState private var typing: Bool
+    private var model: String { store.group(containing: tab.id)?.models[provider.rawValue] ?? "" }
     @State private var ready = false
     @State private var targeted = false
     @AppStorage("promptTemplates") private var templates = defaultTemplates
@@ -59,14 +63,6 @@ struct ChatPane: View {
                     Button("Dismiss") { issue = nil; feed.issue = nil }
                 }.font(.caption).padding(8)
             }
-            HStack(spacing: 14) {
-                Button { searching.toggle(); query = "" } label: { Image(systemName: "magnifyingglass") }
-                    .keyboardShortcut("f").help("Find in conversation")
-                Button { following.toggle() } label: { Image(systemName: following ? "arrow.down.circle.fill" : "arrow.down.circle") }
-                    .help("Follow replies")
-                Spacer()
-                Text(resource).font(.caption2).lineLimit(1)
-            }.buttonStyle(.plain).foregroundStyle(.secondary).frame(maxWidth: 780).padding(.horizontal, 22)
             composer
         }
         .onAppear {
@@ -93,28 +89,90 @@ struct ChatPane: View {
                     if !query.isEmpty && visible.isEmpty { Text("No matching messages").foregroundStyle(.secondary) }
                     if feed.entries.isEmpty && !feed.loading {
                         VStack(spacing: 10) {
-                            Image(systemName: "bubble.left.and.text.bubble.right").font(.largeTitle)
-                            Text(runtime.live ? "What would you like to work on?" : "Continue this session").font(.title3.bold())
+                            ProviderIcon(provider: provider).frame(width: 36, height: 36)
+                            Text(runtime.live ? "What would you like to work on?" : "Continue this session").font(.title2.weight(.semibold))
                             Text(provider.label + " · " + (store.group(containing: tab.id)?.name ?? tab.name)).foregroundStyle(.secondary)
+                            HStack {
+                                ForEach(["Review changes", "Explain project", "Run tests"], id: \.self) { action in
+                                    Button(action) { draft = action + ": "; typing = true }
+                                }
+                            }.buttonStyle(.bordered).controlSize(.small).padding(.vertical, 6)
                             if provider == .gemini && runtime.live {
                                 Button("Check CLI setup in Terminal") { store.modes[tab.id] = SessionLayout.terminal.rawValue }
                                     .buttonStyle(.link)
                             }
                         }.frame(maxWidth: .infinity).padding(.vertical, 78)
                     }
-                    ForEach(visible) { row in
-                        ChatCard(entry: row, agent: provider.label, edit: { draft = $0 }, diff: { store.showPanel(.changes) })
+                    ForEach(ChatBlock.group(visible)) { block in
+                        if block.isWork {
+                            DisclosureGroup {
+                                ForEach(block.items) { row in card(row) }
+                            } label: {
+                                Label("Tool activity · " + String(block.items.count), systemImage: "hammer")
+                                    .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                            }.padding(.vertical, 4)
+                        } else if let row = block.items.first { card(row) }
                     }
                     if runtime.statusState == .working {
                         HStack { ProgressView().controlSize(.small); Text(runtime.phase).foregroundStyle(.secondary) }
                     }
                     Color.clear.frame(height: 1).id("end")
-                }.frame(maxWidth: 780).padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity)
+                }.background(TimelineMarker()).frame(maxWidth: 780).padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity)
+            }
+            .modifier(TrackBottom(following: $following))
+            .overlay(alignment: .bottom) {
+                if !following && query.isEmpty {
+                    Button { following = true; proxy.scrollTo("end", anchor: .bottom) } label: {
+                        Image(systemName: "arrow.down").padding(9).background(.regularMaterial, in: Circle()).shadow(radius: 2)
+                    }.buttonStyle(.plain).padding(.bottom, 6).help("Latest message")
+                }
             }
             .onChange(of: feed.entries.last) { _, _ in
                 if following && query.isEmpty { proxy.scrollTo("end", anchor: .bottom) }
             }
-            .onChange(of: following) { _, value in if value { proxy.scrollTo("end", anchor: .bottom) } }
+
+        }
+    }
+
+    private func card(_ row: ChatEntry) -> some View {
+        ChatCard(entry: row, agent: provider.label, edit: { draft = $0; typing = true }, diff: { store.showPanel(.changes) })
+    }
+
+    private var modelControl: some View {
+        Button {
+            modelInput = model
+            picking = true
+        } label: {
+            HStack(spacing: 5) {
+                ProviderIcon(provider: provider).frame(width: 15, height: 15)
+                Text(model.isEmpty ? provider.label : model).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2)
+            }.font(.callout.weight(.medium))
+        }.popover(isPresented: $picking) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Project model · " + provider.label).font(.headline)
+                TextField("CLI default", text: $modelInput).textFieldStyle(.roundedBorder)
+                if !models.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(models, id: \.self) { name in Button(name) { modelInput = name } }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 140)
+                }
+                Text(provider == .codex ? "Applies to the next chat message. Restart to reset to CLI defaults." : "Applies when this agent next starts.").font(.caption)
+                HStack {
+                    Button("Reset") { modelInput = "" }
+                    Spacer()
+                    Button("Apply") {
+                        if let group = store.group(containing: tab.id) {
+                            store.updateGroup(group.id) { $0.models[provider.rawValue] = modelInput.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        }
+                        picking = false
+                    }.buttonStyle(.borderedProminent)
+                }
+            }.padding().frame(width: 296)
+        }.task(id: picking) {
+            if picking && provider == .codex { models = await CodexManager.shared.modelNames(tab: tab.id) }
         }
     }
 
@@ -129,9 +187,13 @@ struct ChatPane: View {
                     }
                 }
             }
-            TextField("Message " + provider.label + "…", text: $draft, axis: .vertical)
-                .lineLimit(2...9).textFieldStyle(.plain).font(.body).disabled(sending)
-                .onSubmit { if canSend { submit() } }
+            TextField("Ask for changes or describe a task…", text: $draft, axis: .vertical)
+                .focused($typing).lineLimit(2...10).textFieldStyle(.plain).font(.system(size: 15)).disabled(sending)
+                .onKeyPress(.return) { press in
+                    if press.modifiers.contains(.shift) { return .ignored }
+                    if canSend { submit() }
+                    return .handled
+                }
             HStack(spacing: 12) {
                 Button {
                     let panel = NSOpenPanel()
@@ -143,9 +205,13 @@ struct ChatPane: View {
                         Button(String(prompt.prefix(55))) { draft = prompt + "\n" + draft }
                     }
                 } label: { Image(systemName: "text.badge.plus") }.menuStyle(.borderlessButton).fixedSize()
+                modelControl
                 Spacer()
-                Text(provider.label).font(.caption.weight(.medium))
-                Text(feed.usage).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                Button { searching.toggle(); query = "" } label: { Image(systemName: "magnifyingglass") }
+                    .keyboardShortcut("f").help("Search conversation")
+                if !feed.usage.isEmpty {
+                    Image(systemName: "chart.pie").foregroundStyle(.secondary).help(feed.usage)
+                }
                 if runtime.statusState == .working && !runtime.connecting {
                     Button { interrupt() } label: { Image(systemName: "stop.circle.fill").font(.title2) }.help("Stop generating")
                 } else {
@@ -153,8 +219,8 @@ struct ChatPane: View {
                         .foregroundStyle(canSend ? Color.accentColor : Color.secondary).disabled(!canSend).help("Send")
                 }
             }.buttonStyle(.plain)
-        }.padding(14).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(targeted ? Color.accentColor : Color.secondary.opacity(0.28)))
+        }.padding(14).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(targeted ? Color.accentColor : typing ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.28)))
             .frame(maxWidth: 780).padding(14)
     }
 
@@ -186,7 +252,6 @@ struct ChatPane: View {
             if tick % 5 == 0 {
                 let sample = await Task.detached(priority: .utility) { ProcessSample.capture() }.value
                 guard !Task.isCancelled else { return }
-                resource = sample.summary(terminal.process.shellPid)
                 ready = isInteractive(sample)
                 store.refreshBusy(tab.id)
             }
@@ -231,7 +296,7 @@ struct ChatPane: View {
             do {
                 if provider == .codex {
                     guard let thread = tab.codexThreadID else { throw CodexError.disconnected }
-                    try await CodexManager.shared.send(text, files: urls, tab: tab.id, expected: thread)
+                    try await CodexManager.shared.send(text, files: urls, tab: tab.id, expected: thread, model: model)
                 } else {
                     let sample = await Task.detached(priority: .userInitiated) { ProcessSample.capture() }.value
                     guard isInteractive(sample), store.terminalPIDs[tab.id] == terminal.process.shellPid,
@@ -257,5 +322,42 @@ struct ChatPane: View {
                 following = true
             } catch { issue = error.localizedDescription }
         }
+    }
+}
+
+struct ChatBlock: Identifiable {
+    let id: String
+    let isWork: Bool
+    var items: [ChatEntry]
+
+    static func group(_ rows: [ChatEntry]) -> [Self] {
+        var blocks: [Self] = []
+        for row in rows {
+            let work = row.kind != .user && row.kind != .assistant
+            if work && blocks.last?.isWork == true {
+                blocks[blocks.count - 1].items.append(row)
+            } else {
+                blocks.append(Self(id: row.id, isWork: work, items: [row]))
+            }
+        }
+        return blocks
+    }
+}
+
+private struct TrackBottom: ViewModifier {
+    @Binding var following: Bool
+    func body(content: Content) -> some View {
+        content.onReceive(NotificationCenter.default.publisher(for: NSScrollView.didLiveScrollNotification)) { event in
+            guard let view = event.object as? NSScrollView, view.identifier?.rawValue == "chatTimeline",
+                  let doc = view.documentView else { return }
+            following = doc.bounds.height - view.documentVisibleRect.maxY < 48
+        }
+    }
+}
+
+private struct TimelineMarker: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async { view.enclosingScrollView?.identifier = NSUserInterfaceItemIdentifier("chatTimeline") }
     }
 }

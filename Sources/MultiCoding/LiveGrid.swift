@@ -63,7 +63,7 @@ struct LiveGrid: View {
     private var sessions: [TabItem] {
         let pids = store.terminalPIDs
         return store.allTabs.map(\.tab).filter { tab in
-            !tab.archived && pids[tab.id] != nil && store.runtime[tab.id]?.exited == false
+            (store.focusProject == nil || store.group(containing: tab.id)?.id == store.focusProject) && !tab.archived && pids[tab.id] != nil && store.runtime[tab.id]?.exited == false
         }
     }
 

@@ -108,6 +108,12 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(next, again)
     }
 
+    func testActivityStopsAtMessageBoundaries() {
+        let kinds: [ChatEntry.Kind] = [.user, .command, .output, .changes, .assistant, .command]
+        let blocks = ChatBlock.group(kinds.enumerated().map { ChatEntry(id: String($0.offset), kind: $0.element, text: "x") })
+        XCTAssertEqual(blocks.map { $0.items.count }, [1, 3, 1, 1])
+    }
+
     func testResourceIsolation() {
         let sample = ProcessSample("10 1 1.0 1024 zsh\n11 10 5.0 2048 /bin/claude\n12 11 0.5 1024 git\n13 1 80.0 90000 unrelated")
         XCTAssertTrue(sample.hasAgent(.claude, below: 10))

@@ -31,12 +31,10 @@ struct ProjectPicker: View {
             .buttonStyle(.plain)
             .popover(isPresented: $showing, arrowEdge: .bottom) { picker }
             HStack {
-                Menu {
-                    ForEach([SessionProvider.codex, .claude, .gemini, .shell]) { agent in
-                        Button(agent.label) { store.newTab(in: store.focusProject, command: agent.command) }
-                    }
-                } label: { Label("New Session", systemImage: "plus") }
-                .menuStyle(.borderlessButton)
+                Button { store.showQuickSwitcher = true } label: {
+                    Label("Find chat", systemImage: "magnifyingglass").font(.callout)
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                Spacer()
                 if !waiting.isEmpty {
                     Menu {
                         ForEach(waiting) { tab in
@@ -97,7 +95,7 @@ struct ProjectSessions: View {
     @State private var expanded = false
 
     private func section(_ title: String, _ tabs: [TabItem]) -> some View {
-        Section(title) {
+        Section(title + "  ·  " + String(tabs.count)) {
             ForEach(tabs) { tab in
                 TabRow(tab: tab).tag(tab.id)
                     .contextMenu { TabMenu(tab: tab, groupID: project.id) }
