@@ -1,6 +1,6 @@
 # MultiCoding
 
-[Download the latest release](https://github.com/eaykutalp/multicoding/releases/latest) · [DMG](https://github.com/eaykutalp/multicoding/releases/latest/download/MultiCoding-0.9.0.dmg) · [ZIP](https://github.com/eaykutalp/multicoding/releases/latest/download/MultiCoding-0.9.0.zip)
+[Download the latest release](https://github.com/eaykutalp/multicoding/releases/latest) · [DMG](https://github.com/eaykutalp/multicoding/releases/latest/download/MultiCoding-0.9.2.dmg) · [ZIP](https://github.com/eaykutalp/multicoding/releases/latest/download/MultiCoding-0.9.2.zip)
 
 **Claude Code, Codex and Antigravity sessions in one native macOS app.**
 
@@ -29,7 +29,7 @@ See [workspace behavior and limitations](docs/workspace.md).
 
 ## Install or build
 
-The 0.9.0 release is ad hoc signed without Apple notarization. macOS may block it on first launch. Download MultiCoding from this repository's Releases and move it to Applications. Or build locally (requires Xcode 26 / Swift 6.2 or later):
+The 0.9.2 release is ad hoc signed without Apple notarization. macOS may block it on first launch. Download MultiCoding from this repository's Releases and move it to Applications. Or build locally (requires Xcode 26 / Swift 6.2 or later):
 
 ```sh
 ./build.sh

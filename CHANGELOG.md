@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2
+
+- Find files and folders with @, insert prompt shortcuts and skills with /, preview image attachments and export conversations to Markdown.
+- Choose reasoning and permissions per session. Review inline diffs and see timing, model and context information where available.
+- Queue follow-up messages. Codex advances on a confirmed successful turn. Claude Code and Antigravity keep queued messages for manual review.
+- Customize project icons and colors, group sessions by date or drag to reorder, and use ⌘K to find sessions by project, agent, status or title.
+- Improve saved Codex session recovery, filter Antigravity transcript metadata and simplify the layout switcher to Chat and Terminal.
+
 ## 0.9.0
 
 - Reopen stopped conversations from history, coordinate Codex shutdown by thread, and report startup and persistence errors.
