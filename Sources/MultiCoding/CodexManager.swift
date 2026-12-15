@@ -185,6 +185,19 @@ final class CodexManager: ObservableObject {
         return connection
     }
 
+    static func threadOptions(skipPermissionPrompts: Bool, model: String?, readOnly: Bool) -> [String: Any] {
+        var permissions: [String: Any] = [
+            "approvalPolicy": skipPermissionPrompts ? "never" : "on-request",
+            "sandbox": skipPermissionPrompts ? "danger-full-access" : "workspace-write",
+        ]
+        if readOnly {
+            permissions["approvalPolicy"] = "never"
+            permissions["sandbox"] = "read-only"
+        }
+        if let model, !model.isEmpty { permissions["model"] = model }
+        return permissions
+    }
+
     func prepare(tabID: UUID, threadID: String?, cwd: String, name: String,
                  skipPermissionPrompts: Bool, model: String? = nil, readOnly: Bool = false) async throws -> (threadID: String, command: String) {
         let connection = connection(for: tabID)
@@ -196,15 +209,7 @@ final class CodexManager: ObservableObject {
         try Task.checkCancellation()
         try await connection.connect()
         try Task.checkCancellation()
-        var permissions: [String: Any] = [
-            "approvalPolicy": skipPermissionPrompts ? "never" : "on-request",
-            "sandbox": skipPermissionPrompts ? "danger-full-access" : "workspace-write",
-        ]
-        if readOnly {
-            permissions["approvalPolicy"] = "never"
-            permissions["sandbox"] = "read-only"
-        }
-        if let model, !model.isEmpty { permissions["model"] = model }
+        let permissions = Self.threadOptions(skipPermissionPrompts: skipPermissionPrompts, model: model, readOnly: readOnly)
         let response: [String: Any]
         if let threadID {
             response = try await connection.request("thread/resume", params: ["threadId": threadID, "excludeTurns": true].merging(permissions) { _, new in new })

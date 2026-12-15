@@ -8,6 +8,7 @@ struct ChatPane: View {
     let provider: SessionProvider
     @StateObject private var feed = Conversation()
     @State private var draft = ""
+    @State private var replacement: String?
     @State private var files: [URL] = []
     @State private var searching = false
     @FocusState private var searchFocus: Bool
@@ -15,6 +16,11 @@ struct ChatPane: View {
     @State private var sending = false
     @State private var exporting = false
     @State private var dismissedToken: String?
+    @State private var suggestions = Suggestions()
+    private var completion: CompletionRequest? {
+        guard let token, token != dismissedToken else { return nil }
+        return CompletionRequest(token: token, root: store.directory(of: tab).map { URL(fileURLWithPath: $0) }, provider: provider)
+    }
     private var token: String? { CompletionItem.token(draft) }
     private var hasDraft: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty }
     private var canQueue: Bool { !sending && hasDraft && store.scope(tab.id) != nil && !runtime.connecting }
@@ -82,6 +88,16 @@ struct ChatPane: View {
             dismissedToken = nil
         }
         .onChange(of: files) { _, value in store.attachments[tab.id] = value }
+        .confirmationDialog("Replace the current draft and remove its attachments?", isPresented: Binding(
+            get: { replacement != nil }, set: { if !$0 { replacement = nil } }
+        ), titleVisibility: .visible, presenting: replacement) { message in
+            Button("Replace draft", role: .destructive) {
+                draft = message
+                files = []
+                typing = true
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .onDisappear { CodexManager.shared.detachFeed(feed, tab: tab.id) }
         .task(id: runtime.agentConnected) { await monitor() }
         .dropDestination(for: URL.self) { urls, _ in
@@ -105,7 +121,7 @@ struct ChatPane: View {
                             Text(provider.label + " · " + (store.group(containing: tab.id)?.name ?? tab.name)).foregroundStyle(.secondary)
                             HStack {
                                 ForEach(["Review changes", "Explain project", "Run tests"], id: \.self) { action in
-                                    Button(action) { draft = action + ": "; typing = true }
+                                    Button(action) { editDraft(action + ": ") }
                                 }
                             }.buttonStyle(.bordered).controlSize(.small).padding(.vertical, 6)
                             if provider == .gemini && runtime.live {
@@ -145,8 +161,14 @@ struct ChatPane: View {
         }
     }
 
+    private func editDraft(_ value: String) {
+        guard !sending else { return }
+        if hasDraft { replacement = value }
+        else { draft = value; typing = true }
+    }
+
     private func card(_ row: ChatEntry) -> some View {
-        ChatCard(entry: row, agent: provider.label, edit: { draft = $0; typing = true }, diff: { store.showPanel(.changes) })
+        ChatCard(entry: row, agent: provider.label, edit: editDraft, diff: { store.showPanel(.changes) })
     }
 
     private var modelControl: some View {
@@ -187,13 +209,45 @@ struct ChatPane: View {
         }
     }
 
+    private func insert(_ item: CompletionItem, token: String) {
+        guard CompletionItem.token(draft) == token else { return }
+        draft = String(draft.dropLast(token.count)) + item.insertion + " "
+        suggestions = Suggestions()
+        typing = true
+    }
+
+    private var inputField: some View {
+        TextField("Ask for changes or describe a task…", text: $draft, axis: .vertical)
+            .focused($typing).lineLimit(2...10).textFieldStyle(.plain).font(.system(size: 15)).disabled(sending)
+            .onKeyPress(.escape) {
+                guard let completion else { return .ignored }
+                dismissedToken = completion.token
+                suggestions = Suggestions()
+                return .handled
+            }
+            .onKeyPress(keys: [.upArrow, .downArrow, .tab, .return], phases: .down) { press in
+                if press.modifiers.contains(.shift) || press.modifiers.contains(.command) || press.modifiers.contains(.option) { return .ignored }
+                if let completion, completion == suggestions.request, !suggestions.items.isEmpty {
+                    if press.key == .upArrow || press.key == .downArrow {
+                        suggestions.move(down: press.key == .downArrow)
+                        return .handled
+                    }
+                    if let item = suggestions.choice(for: completion, allowFirst: press.key == .tab) {
+                        insert(item, token: completion.token)
+                        return .handled
+                    }
+                }
+                guard press.key == .return else { return .ignored }
+                if shouldQueue { enqueue() } else if canSend { submit() }
+                return .handled
+            }
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let token, token != dismissedToken {
-                CompletionList(token: token, root: store.directory(of: tab).map { URL(fileURLWithPath: $0) }, provider: provider) { item in
-                    guard CompletionItem.token(draft) == token else { return }
-                    draft = String(draft.dropLast(token.count)) + item.insertion + " "
-                    typing = true
+            if let completion {
+                CompletionList(request: completion, results: $suggestions) { item in
+                    if completion == self.completion { insert(item, token: completion.token) }
                 }
             }
             if !files.isEmpty {
@@ -207,18 +261,7 @@ struct ChatPane: View {
                     }
                 }.frame(height: 54)
             }
-            TextField("Ask for changes or describe a task…", text: $draft, axis: .vertical)
-                .focused($typing).lineLimit(2...10).textFieldStyle(.plain).font(.system(size: 15)).disabled(sending)
-                .onKeyPress(.escape) {
-                    guard let token else { return .ignored }
-                    dismissedToken = token
-                    return .handled
-                }
-                .onKeyPress(keys: [.return], phases: .down) { press in
-                    if press.modifiers.contains(.shift) { return .ignored }
-                    if shouldQueue { enqueue() } else if canSend { submit() }
-                    return .handled
-                }
+            inputField
             GeometryReader { area in
                 ScrollView(.horizontal, showsIndicators: false) { toolbar.frame(minWidth: area.size.width) }
             }.frame(height: 28)

@@ -17,6 +17,14 @@ Terminal View is the initial default. Changing layouts keeps the terminal proces
 - Editing a previous user message copies it to the composer for a new turn. Drafts and pending file references are kept in memory per tab. Drag local files or use the attachment button. Review file diffs in the Changes panel.
 - Recent Conversations searches titles, previews and folders across up to 300 recent items per provider. In-chat search filters loaded content. Provider-side history and account limits remain controlled by the installed CLIs.
 
+## Composer and navigation
+
+- Pick a project to group stopped sessions by their last opened date, or switch to Manual and drag sessions into order. Edit Project sets the icon and color. Use ⌘K to match a combination of project, agent, status and title, then navigate with arrow keys and Return.
+- At the end of the draft, type @ to find a project path or / to find prompt shortcuts and local skills. Use Tab for the first match, arrows and Return for a selected match, or Escape to dismiss. Picking an item inserts text for review. File search skips hidden entries, generated folders and symlinks, and stops after 30,000 entries. It skips the home directory and filesystem root.
+- Use the sliders next to the model for reasoning, permissions, queue and Markdown export. Model selection applies to the project. Reasoning applies to this session on supported Codex and Claude models. Permission changes require a confirmed restart. Claude and Antigravity use their plan modes. Codex uses its read-only sandbox with approvals disabled in restricted mode.
+- While a Codex turn is running, Return queues the next message. Only a confirmed successful completion of the same conversation advances the queue. Stop, errors and a changed conversation pause automatic delivery. Use the queue button to review or remove items. Use Edit next to restore a paused item into an empty draft. Claude and Antigravity require manual review and sending. Pending items are in memory and disappear when the session is removed or the app quits.
+- Export reads the recorded history, including older pages. As in Chat View, it omits unsupported records and limits individual tool outputs and patches. Review the file for private information before sharing.
+
 ## Verification
 
 Use swift test. For exact-ID resume, install Codex CLI 0.166.0 and run MULTICODING_CODEX_INTEGRATION=1 swift test --filter CodexConnectionTests. The local smoke script also checks real TUI attachment, approvals, interruption and the bracketed paste signal.

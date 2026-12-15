@@ -675,6 +675,10 @@ final class Store: ObservableObject {
     /// Resolves the tab's command and, for `claude`, pins it to the tab's session id so the
     /// conversation resumes on relaunch.
     func startupCommand(tab: TabItem, group: TabGroup) -> String? {
+        Self.agentCommand(tab: tab, group: group, hasConversation: Self.claudeSessionExists)
+    }
+
+    static func agentCommand(tab: TabItem, group: TabGroup, hasConversation: (String) -> Bool) -> String? {
         let raw = (tab.command ?? group.command ?? "").trimmingCharacters(in: .whitespaces)
         if tab.resolvedProvider(in: group) == .shell { return nil }
         guard !raw.isEmpty else { return nil }
@@ -697,7 +701,7 @@ final class Store: ObservableObject {
         }
         guard tab.resolvedProvider(in: group) == .claude else { return raw }
         let session = tab.claudeSessionID.uuidString.lowercased()
-        var command = SessionProvider.claudeCommand(raw, sessionID: tab.claudeSessionID, conversationExists: Self.claudeSessionExists(session))
+        var command = SessionProvider.claudeCommand(raw, sessionID: tab.claudeSessionID, conversationExists: hasConversation(session))
         if let model = group.models["claude"], !model.isEmpty { command += " --model " + Git.quote(model) }
         if tab.effort != .automatic { command += " --effort " + tab.effort.rawValue }
         if tab.readOnly { return command + " --permission-mode plan" }

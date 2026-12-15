@@ -152,31 +152,64 @@ struct CompletionItem: Identifiable, Equatable {
     }
 }
 
-struct CompletionList: View {
+struct CompletionRequest: Equatable {
     let token: String
     let root: URL?
     let provider: SessionProvider
+}
+
+struct Suggestions {
+    var request: CompletionRequest?
+    var items: [CompletionItem] = []
+    var index: Int?
+
+    mutating func move(down: Bool) {
+        guard !items.isEmpty else { return }
+        let current = index ?? (down ? -1 : 0)
+        index = (current + (down ? 1 : -1) + items.count) % items.count
+    }
+
+    func choice(for query: CompletionRequest?, allowFirst: Bool) -> CompletionItem? {
+        guard let query, query == request else { return nil }
+        if let index, items.indices.contains(index) { return items[index] }
+        return allowFirst ? items.first : nil
+    }
+}
+
+struct CompletionList: View {
+    let request: CompletionRequest
+    @Binding var results: Suggestions
     let select: (CompletionItem) -> Void
-    @State private var items: [CompletionItem] = []
+    private var items: [CompletionItem] { results.request == request ? results.items : [] }
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                ForEach(items) { item in
-                    Button { select(item) } label: {
-                        Label(item.title, systemImage: item.symbol).lineLimit(1).truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(4).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(items) { item in
+                        let active = results.choice(for: request, allowFirst: false) == item
+                        Button { select(item) } label: {
+                            HStack {
+                                Label(item.title, systemImage: item.symbol).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                if active { Image(systemName: "return").foregroundStyle(.secondary) }
+                            }.padding(4).contentShape(Rectangle())
+                        }.buttonStyle(.plain).id(item.id)
+                            .background(active ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    }
                 }
-            }
-        }.frame(height: min(132, CGFloat(items.count) * 30))
-        .task(id: token) {
-            items = []
+            }.frame(height: min(132, CGFloat(items.count) * 30))
+                .onChange(of: results.index) { _, _ in
+                    if let item = results.choice(for: request, allowFirst: false) { proxy.scrollTo(item.id) }
+                }
+        }
+        .task(id: request) {
+            results = Suggestions()
             do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
-            let work = Task.detached(priority: .utility) { [token, root, provider] in
-                CompletionItem.search(token: token, root: root, provider: provider)
+            let work = Task.detached(priority: .utility) { [request] in
+                CompletionItem.search(token: request.token, root: request.root, provider: request.provider)
             }
             let values = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-            if !Task.isCancelled { items = values }
+            if !Task.isCancelled { results = Suggestions(request: request, items: values) }
         }
     }
 }

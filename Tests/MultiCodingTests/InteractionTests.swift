@@ -69,6 +69,41 @@ final class InteractionTests: XCTestCase {
         XCTAssertNil(second.currentModel)
     }
 
+    @MainActor
+    func testRestrictedSessionOverridesProjectBypassAndKeepsResumeIdentity() async throws {
+        var group = TabGroup(name: "App")
+        group.skipAgentPermissionPrompts = true
+        var tab = TabItem(name: "Saved")
+        tab.readOnly = true
+        tab.effort = .high
+        tab.codexThreadID = UUID().uuidString
+        tab.antigravityConversationID = UUID().uuidString
+        for agent in [SessionProvider.codex, .claude, .gemini] {
+            tab.command = agent.command
+            let command = try XCTUnwrap(Store.agentCommand(tab: tab, group: group, hasConversation: { _ in true }))
+            XCTAssertFalse(command.contains("dangerously"))
+            if agent == .codex {
+                XCTAssertTrue(command.contains("--sandbox read-only"))
+                XCTAssertTrue(command.contains(try XCTUnwrap(tab.codexThreadID)))
+            } else if agent == .claude {
+                XCTAssertTrue(command.contains("--permission-mode plan"))
+                XCTAssertTrue(command.contains("--effort high"))
+                XCTAssertTrue(command.contains(tab.claudeSessionID.uuidString.lowercased()))
+            } else {
+                XCTAssertTrue(command.contains("--mode plan"))
+                XCTAssertFalse(command.contains("--effort"))
+                XCTAssertTrue(command.contains(try XCTUnwrap(tab.antigravityConversationID)))
+            }
+        }
+        let options = CodexManager.threadOptions(skipPermissionPrompts: true, model: "chosen", readOnly: true)
+        XCTAssertEqual(options["model"] as? String, "chosen")
+        XCTAssertEqual(options["sandbox"] as? String, "read-only")
+        XCTAssertEqual(options["approvalPolicy"] as? String, "never")
+        let normal = CodexManager.threadOptions(skipPermissionPrompts: false, model: nil, readOnly: false)
+        XCTAssertEqual(normal["sandbox"] as? String, "workspace-write")
+        XCTAssertEqual(normal["approvalPolicy"] as? String, "on-request")
+    }
+
     func testOldWorkspaceAndScopedPermissionRoundTrip() throws {
         let old = try JSONDecoder().decode(TabGroup.self, from: Data(#"{"tabs":[{"name":"Saved"}]}"#.utf8))
         XCTAssertEqual(old.tabs[0].effort, .automatic)
@@ -106,6 +141,22 @@ final class InteractionTests: XCTestCase {
         XCTAssertNil(CompletionItem.token("a@example.com"))
         XCTAssertNil(CompletionItem.token("@path "))
         XCTAssertEqual(CompletionItem.token("check @src/App"), "@src/App")
+    }
+
+    func testCompletionNeverInsertsAStaleProjectOrToken() {
+        let root = URL(fileURLWithPath: "/project")
+        let query = CompletionRequest(token: "@src", root: root, provider: .codex)
+        let items = ["a", "b"].map { CompletionItem(title: $0, symbol: "doc", insertion: $0) }
+        var menu = Suggestions(request: query, items: items)
+        XCTAssertNil(menu.choice(for: query, allowFirst: false))
+        XCTAssertEqual(menu.choice(for: query, allowFirst: true), items.first)
+        menu.move(down: false)
+        XCTAssertEqual(menu.choice(for: query, allowFirst: false), items.last)
+        menu.move(down: true)
+        XCTAssertEqual(menu.choice(for: query, allowFirst: false), items.first)
+        XCTAssertNil(menu.choice(for: CompletionRequest(token: "@src", root: nil, provider: .codex), allowFirst: true))
+        XCTAssertNil(menu.choice(for: CompletionRequest(token: "@src2", root: root, provider: .codex), allowFirst: true))
+        XCTAssertNil(menu.choice(for: nil, allowFirst: true))
     }
 
     func testRelativeDatesUseCalendarDays() {
