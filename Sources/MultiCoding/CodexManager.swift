@@ -47,6 +47,8 @@ final class CodexManager: ObservableObject {
     static let shared = CodexManager()
     private var connections: [UUID: CodexConnection] = [:]
     private let catalog = CodexConnection()
+    var onFinish: ((UUID, String, Bool) -> Void)?
+    private var submitting: Set<UUID> = []
     var onThreadChange: ((UUID, String) -> Void)?
     var onStatus: ((UUID, CodexStatus) -> Void)?
     @Published private(set) var approvals: [String: [CodexApproval]] = [:]
@@ -99,9 +101,10 @@ final class CodexManager: ObservableObject {
         return rows.compactMap { ($0["model"] ?? $0["id"]) as? String }
     }
 
-    func send(_ text: String, files: [URL], tab: UUID, expected: String, model: String = "") async throws {
+    func send(_ text: String, files: [URL], tab: UUID, expected: String, model: String = "", effort: ThinkingLevel = .automatic) async throws {
         guard let connection = connections[tab], threads[tab] == expected, connection.isReady,
-              turns[expected] == nil, approval(for: tab) == nil else { throw CodexError.server("Wait for Codex to be ready.") }
+              turns[expected] == nil, approval(for: tab) == nil, submitting.insert(tab).inserted else { throw CodexError.server("Wait for Codex to be ready.") }
+        defer { submitting.remove(tab) }
         var input = [[String: String]]()
         var prompt = text
         for file in files {
@@ -112,7 +115,14 @@ final class CodexManager: ObservableObject {
         if !prompt.isEmpty { input.insert(["type": "text", "text": prompt], at: 0) }
         var params: [String: Any] = ["threadId": expected, "input": input]
         if !model.isEmpty { params["model"] = model }
-        _ = try await connection.request("turn/start", params: params)
+        if effort != .automatic { params["effort"] = effort.rawValue }
+        let reply = try await connection.request("turn/start", params: params)
+        if let turn = reply["turn"] as? [String: Any], let id = turn["id"] as? String,
+           connections[tab] === connection, threads[tab] == expected, completedTurns[expected] != id,
+           turns[expected] == nil {
+            turns[expected] = id
+            publish(expected, CodexStatus(state: .working))
+        }
     }
 
     init() {}
@@ -133,7 +143,7 @@ final class CodexManager: ObservableObject {
     }
 
     func prepare(tabID: UUID, threadID: String?, cwd: String, name: String,
-                 skipPermissionPrompts: Bool, model: String? = nil) async throws -> (threadID: String, command: String) {
+                 skipPermissionPrompts: Bool, model: String? = nil, readOnly: Bool = false) async throws -> (threadID: String, command: String) {
         let connection = connection(for: tabID)
         if let previous = retiring[tabID] {
             try await previous.value
@@ -147,6 +157,10 @@ final class CodexManager: ObservableObject {
             "approvalPolicy": skipPermissionPrompts ? "never" : "on-request",
             "sandbox": skipPermissionPrompts ? "danger-full-access" : "workspace-write",
         ]
+        if readOnly {
+            permissions["approvalPolicy"] = "never"
+            permissions["sandbox"] = "read-only"
+        }
         if let model, !model.isEmpty { permissions["model"] = model }
         let response: [String: Any]
         if let threadID {
@@ -514,12 +528,17 @@ final class CodexManager: ObservableObject {
         case "turn/completed":
             guard let thread, let turn = params["turn"] as? [String: Any] else { return }
             let completedID = turn["id"] as? String
-            if let active = turns[thread], let completedID, active != completedID { return }
+            if let completedID, completedTurns[thread] == completedID { return }
+            if let active = turns[thread], active != completedID { return }
+            let matched = completedID != nil && turns[thread] == completedID
             turns[thread] = nil; approvals[thread] = nil
             completedTurns[thread] = completedID
             let failed = turn["status"] as? String == "failed"
             let error = turn["error"] as? [String: Any]
             publish(thread, CodexStatus(state: failed ? .error : .done, detail: error?["message"] as? String))
+            if threads[owner] == thread {
+                onFinish?(owner, thread, matched && turn["status"] as? String == "completed")
+            }
             if agentOwners[thread] == owner { updateAgent(thread, owner: owner, state: failed ? "errored" : "completed") }
         case "serverRequest/resolved":
             guard let id = CodexRequestID(params["requestId"]) else { return }

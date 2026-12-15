@@ -13,6 +13,7 @@ final class Store: ObservableObject {
     @Published var focusProject: UUID?
     @Published var grid = false
     @Published var diagnostics: [String] = []
+    @Published var queues: [UUID: MessageQueue] = [:]
     @Published var modes: [UUID: String] = [:]
     var attachments: [UUID: [URL]] = [:]
     var drafts: [UUID: String] = [:]
@@ -154,7 +155,11 @@ final class Store: ObservableObject {
             if status.state == .error, let message = status.detail { self.log(id, message) }
         }
         CodexManager.shared.onPrompt = { [weak self] id, text in self?.nameFromPrompt(id, text) }
+        CodexManager.shared.onFinish = { [weak self] id, thread, success in
+            if success { self?.advance(id, thread: thread) } else { self?.pauseQueue(id) }
+        }
         CodexManager.shared.onThreadChange = { [weak self] id, thread in
+            self?.pauseQueue(id)
             self?.updateTab(id) { $0.codexThreadID = thread }
             self?.save()
         }
@@ -336,7 +341,7 @@ final class Store: ObservableObject {
                 func prepare() async throws -> (threadID: String, command: String) {
                     try await CodexManager.shared.prepare(tabID: tab.id, threadID: tab.codexThreadID,
                                                                   cwd: cwd, name: tab.name,
-                                                                  skipPermissionPrompts: skipPermissionPrompts, model: model)
+                                                                  skipPermissionPrompts: skipPermissionPrompts, model: model, readOnly: tab.readOnly)
                 }
                 let launch: (threadID: String, command: String)
                 do { launch = try await prepare() }
@@ -391,6 +396,7 @@ final class Store: ObservableObject {
     }
 
     private func closeCodex(_ id: UUID) {
+        pauseQueue(id)
         pendingCommands[id] = nil
         codexStarts.removeValue(forKey: id)?.cancel()
         if runtime[id]?.connecting == true { update(id) { $0.connecting = false } }
@@ -463,6 +469,7 @@ final class Store: ObservableObject {
     /// Interrupts whatever runs in the shell, like Ctrl-C. Sent twice because Claude Code
     /// asks for a second Ctrl-C to exit. The shell itself stays at its prompt.
     func stop(_ id: UUID) {
+        pauseQueue(id)
         if runtime[id]?.connecting == true { kill(id); return }
         if runtime[id]?.provider == .codex {
             guard let view = terminals[id], !(runtime[id]?.exited ?? true),
@@ -676,7 +683,9 @@ final class Store: ObservableObject {
             let resumed = if let id = tab.antigravityConversationID, command == "agy" { "agy --conversation \(id)" } else { command }
             // Never guess the workspace's latest conversation when a tab has no ID.
             let model = group.models["gemini"] ?? ""
-            return Self.withPermissionBypass(model.isEmpty ? resumed : resumed + " --model " + Git.quote(model), provider: .gemini, enabled: group.skipAgentPermissionPrompts)
+            let launch = model.isEmpty ? resumed : resumed + " --model " + Git.quote(model)
+            if tab.readOnly { return launch + " --mode plan" }
+            return Self.withPermissionBypass(launch, provider: .gemini, enabled: group.skipAgentPermissionPrompts)
         }
         if tab.resolvedProvider(in: group) == .codex, raw == "codex",
            let threadID = tab.codexThreadID {
@@ -687,6 +696,8 @@ final class Store: ObservableObject {
         let session = tab.claudeSessionID.uuidString.lowercased()
         var command = SessionProvider.claudeCommand(raw, sessionID: tab.claudeSessionID, conversationExists: Self.claudeSessionExists(session))
         if let model = group.models["claude"], !model.isEmpty { command += " --model " + Git.quote(model) }
+        if tab.effort != .automatic { command += " --effort " + tab.effort.rawValue }
+        if tab.readOnly { return command + " --permission-mode plan" }
         return Self.withPermissionBypass(command, provider: .claude, enabled: group.skipAgentPermissionPrompts)
     }
 
@@ -850,7 +861,10 @@ final class Store: ObservableObject {
 
     private func applyStatus(_ state: TabRuntime.StatusState?, kind: String?, message: String?, children: [TabRuntime.StatusChild], for id: UUID) {
         let previous = runtime[id]?.statusState
+        if state == .error { pauseQueue(id) }
         update(id) {
+            if state == .working && previous != .working { $0.workingSince = Date() }
+            if state != .working { $0.workingSince = nil }
             $0.statusState = state; $0.statusKind = kind; $0.statusDetail = message; $0.statusChildren = children
             if state == .blocked || state == .done, !isWatching(id) { $0.needsAttention = true }
         }
@@ -989,6 +1003,7 @@ final class Store: ObservableObject {
             killTree(view)
             view.removeFromSuperview()
         }
+        queues[id] = nil
         attachments[id] = nil; drafts[id] = nil; modes[id] = nil
         runtime[id] = nil
         Notifier.shared.clear(tabID: id)

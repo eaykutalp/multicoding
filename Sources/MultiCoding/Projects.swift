@@ -20,7 +20,8 @@ struct ProjectPicker: View {
         VStack(spacing: 10) {
             Button { showing.toggle() } label: {
                 HStack {
-                    Image(systemName: "folder.fill").foregroundStyle(Color.accentColor)
+                    let selected = store.groups.first(where: { $0.id == store.focusProject })
+                    Image(systemName: selected?.icon ?? "folder.fill").foregroundStyle(selected?.tint.color ?? Color.accentColor)
                     Text(store.groups.first(where: { $0.id == store.focusProject })?.name ?? "All Projects")
                         .font(.headline).lineLimit(1)
                     Spacer()
@@ -73,6 +74,7 @@ struct ProjectPicker: View {
                                 showing = false
                             } label: {
                                 HStack {
+                                    Image(systemName: group.icon).foregroundStyle(group.tint.color ?? Color.accentColor)
                                     Text(group.name).lineLimit(1)
                                     Spacer()
                                     if blocked > 0 { Label("\(blocked)", systemImage: "bell.fill").foregroundStyle(.orange) }
@@ -89,29 +91,71 @@ struct ProjectPicker: View {
     }
 }
 
+enum ChatPeriod: String, CaseIterable {
+    case today = "Today", yesterday = "Yesterday", week = "Last 7 days", older = "Earlier"
+
+    static func period(_ date: Date?, now: Date, calendar: Calendar = .current) -> Self {
+        guard let date, let age = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
+                                                        to: calendar.startOfDay(for: now)).day else { return .older }
+        if age <= 0 { return .today }
+        if age == 1 { return .yesterday }
+        return age < 7 ? .week : .older
+    }
+}
+
 struct ProjectSessions: View {
     @EnvironmentObject var store: Store
     let project: TabGroup
     @State private var expanded = false
 
-    private func section(_ title: String, _ tabs: [TabItem]) -> some View {
-        Section(title + "  ·  " + String(tabs.count)) {
+    @AppStorage("sessionSortManual") private var manual = false
+
+    @ViewBuilder private func section(_ title: String, _ tabs: [TabItem]) -> some View {
+        if !tabs.isEmpty { Section(title + "  ·  " + String(tabs.count)) {
             ForEach(tabs) { tab in
                 TabRow(tab: tab).tag(tab.id)
                     .contextMenu { TabMenu(tab: tab, groupID: project.id) }
             }
-        }
+        } }
     }
 
     var body: some View {
         let tabs = project.tabs.sorted { ($0.lastOpened ?? .distantPast) > ($1.lastOpened ?? .distantPast) }
         let normal = tabs.filter { !$0.archived && !$0.pinned }
+        let now = Date()
         List(selection: $store.selectedTabID) {
             GroupHeader(group: project).selectionDisabled()
             if !project.isCollapsed {
-                section("Pinned", tabs.filter { $0.pinned && !$0.archived })
-                section("Active", normal.filter { store.runtime[$0.id]?.live == true })
-                section("Recent", normal.filter { store.runtime[$0.id]?.live != true })
+                Picker("Order", selection: $manual) {
+                    Text("Recent").tag(false)
+                    Text("Manual").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).selectionDisabled()
+                if manual {
+                    let visible = project.tabs.filter { !$0.archived }
+                    ForEach(visible) { tab in
+                        TabRow(tab: tab).tag(tab.id).contextMenu { TabMenu(tab: tab, groupID: project.id) }
+                    }.onMove { offsets, destination in
+                        var sorted = visible
+                        sorted.move(fromOffsets: offsets, toOffset: destination)
+                        store.updateGroup(project.id) { group in
+                            let ids = sorted.map(\.id)
+                            let current = group.tabs.filter { !$0.archived }
+                            guard Set(ids) == Set(current.map(\.id)) else { return }
+                            var ordered = ids.compactMap { id in current.first { $0.id == id } }.makeIterator()
+                            for i in group.tabs.indices where !group.tabs[i].archived {
+                                if let next = ordered.next() { group.tabs[i] = next }
+                            }
+                        }
+                    }
+                } else {
+                    section("Pinned", tabs.filter { $0.pinned && !$0.archived })
+                    section("Active", normal.filter { store.runtime[$0.id]?.live == true })
+                    ForEach(ChatPeriod.allCases, id: \.self) { period in
+                        section(period.rawValue, normal.filter {
+                            store.runtime[$0.id]?.live != true && ChatPeriod.period($0.lastOpened, now: now) == period
+                        })
+                    }
+                }
                 if tabs.contains(where: { $0.archived }) {
                     DisclosureGroup("Archived", isExpanded: $expanded) {
                         ForEach(tabs.filter { $0.archived }) { tab in

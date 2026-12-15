@@ -51,6 +51,8 @@ struct TabItem: Identifiable, Codable, Hashable {
     var worktree: Worktree?
     /// The name follows the title Claude Code gives the conversation until the session is renamed.
     var autoName: Bool
+    var readOnly = false
+    var effort = ThinkingLevel.automatic
     var pinned = false
     var archived = false
     var lastOpened: Date?
@@ -78,6 +80,8 @@ struct TabItem: Identifiable, Codable, Hashable {
         antigravityStarted = try c.decodeIfPresent(Bool.self, forKey: .antigravityStarted) ?? false
         antigravityConversationID = try c.decodeIfPresent(String.self, forKey: .antigravityConversationID)
         worktree = try c.decodeIfPresent(Worktree.self, forKey: .worktree)
+        readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
+        effort = (try? c.decode(ThinkingLevel.self, forKey: .effort)) ?? .automatic
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         lastOpened = try c.decodeIfPresent(Date.self, forKey: .lastOpened)
@@ -128,6 +132,8 @@ struct TabGroup: Identifiable, Codable, Hashable {
     var skipAgentPermissionPrompts = false
     /// Runs in each new worktree before the session's command, e.g. to copy ignored
     /// files like `.env` or install dependencies. Empty runs nothing.
+    var icon = "folder.fill"
+    var tint = TabColor.none
     var favorite = false
     var models: [String: String] = [:]
     var worktreeSetup = ""
@@ -149,6 +155,8 @@ struct TabGroup: Identifiable, Codable, Hashable {
         isCollapsed = try c.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
         useWorktrees = try c.decodeIfPresent(Bool.self, forKey: .useWorktrees) ?? false
         skipAgentPermissionPrompts = try c.decodeIfPresent(Bool.self, forKey: .skipAgentPermissionPrompts) ?? false
+        icon = try c.decodeIfPresent(String.self, forKey: .icon) ?? "folder.fill"
+        tint = (try? c.decode(TabColor.self, forKey: .tint)) ?? .none
         favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         models = try c.decodeIfPresent([String: String].self, forKey: .models) ?? [:]
         worktreeSetup = try c.decodeIfPresent(String.self, forKey: .worktreeSetup) ?? ""
@@ -203,6 +211,7 @@ struct Workspace: Codable {
 struct TabRuntime: Equatable {
     var provider: SessionProvider?
     var agentConnected = false
+    var workingSince: Date?
     var connecting = false
     var live: Bool { !exited && (connecting || agentConnected || busy || statusState == .blocked) }
     var phase: String {

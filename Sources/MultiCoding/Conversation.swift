@@ -6,6 +6,10 @@ struct ChatEntry: Identifiable, Equatable {
     let id: String
     let kind: Kind
     var text: String
+    var model: String?
+    var tokens: Int?
+    var seconds: Double?
+    var turnID: String?
 
     static func codex(_ item: [String: Any]) -> Self? {
         guard let id = item["id"] as? String else { return nil }
@@ -23,6 +27,12 @@ struct ChatEntry: Identifiable, Equatable {
             return Self(id: id, kind: .changes, text: String(diff.prefix(48000)))
         default: return nil
         }
+    }
+
+    static func patch(_ old: String, _ new: String) -> String {
+        let removed = old.isEmpty ? [] : old.components(separatedBy: "\n").map { "-" + $0 }
+        let added = new.isEmpty ? [] : new.components(separatedBy: "\n").map { "+" + $0 }
+        return String((removed + added).joined(separator: "\n").prefix(48000))
     }
 
     static func requestBody(_ raw: String) -> String {
@@ -44,7 +54,7 @@ struct ChatEntry: Identifiable, Equatable {
             let body = requestBody(text)
             return body.isEmpty ? [] : [Self(id: id, kind: .user, text: body)]
         case "PLANNER_RESPONSE":
-            var entries = text.isEmpty ? [] : [Self(id: id, kind: .assistant, text: text)]
+            var entries = text.isEmpty ? [] : [Self(id: id, kind: .assistant, text: text, model: row["model"] as? String, tokens: row["output_tokens"] as? Int)]
             for tool in row["tool_calls"] as? [[String: Any]] ?? [] {
                 let args = tool["args"] as? [String: Any] ?? [:]
                 let label = tool["name"] as? String ?? "Tool"
@@ -76,12 +86,19 @@ struct ChatEntry: Identifiable, Equatable {
         return parts.enumerated().compactMap { offset, part -> Self? in
             let id = key + String(offset)
             switch part["type"] as? String {
-            case "text": return Self(id: id, kind: kind, text: part["text"] as? String ?? "")
+            case "text":
+                let usage = message["usage"] as? [String: Any]
+                return Self(id: id, kind: kind, text: part["text"] as? String ?? "",
+                            model: message["model"] as? String, tokens: usage?["output_tokens"] as? Int)
             case "tool_use":
                 let input = part["input"] as? [String: Any] ?? [:]
                 let name = part["name"] as? String ?? "Tool"
                 let path = input["file_path"] as? String
-                return Self(id: id, kind: path == nil ? .command : .changes, text: name + " " + (path ?? input["command"] as? String ?? ""))
+                if let path, let new = (input["new_string"] ?? input["content"]) as? String {
+                    let old = input["old_string"] as? String ?? ""
+                    return Self(id: id, kind: .changes, text: path + "\n" + Self.patch(old, new))
+                }
+                return Self(id: id, kind: .command, text: name + " " + (path ?? input["command"] as? String ?? ""))
             case "tool_result":
                 return Self(id: id, kind: .output, text: String(Transcript.text(of: part["content"]).prefix(24000)))
             default: return nil
@@ -141,6 +158,10 @@ actor LocalChatReader {
 final class Conversation: ObservableObject {
     @Published var entries: [ChatEntry] = []
     @Published var usage = ""
+    @Published var fraction: Double?
+    private var started: [String: Date] = [:]
+    private var counts: [String: Int] = [:]
+    var currentModel: String?
     @Published var issue: String?
     @Published var cursor: String?
     @Published var loading = false
@@ -152,9 +173,24 @@ final class Conversation: ObservableObject {
     }
 
     func event(_ method: String, _ params: [String: Any]) {
+        let turn = params["turn"] as? [String: Any]
+        let key = params["turnId"] as? String ?? turn?["id"] as? String
         switch method {
+        case "turn/started":
+            if let key { started[key] = Date() }
+        case "turn/completed":
+            if let key, let date = started.removeValue(forKey: key),
+               let i = entries.lastIndex(where: { $0.turnID == key && $0.kind == .assistant }) {
+                entries[i].seconds = Date().timeIntervalSince(date)
+            }
+            if let key { counts[key] = nil }
         case "item/started", "item/completed":
-            guard let item = params["item"] as? [String: Any], let entry = ChatEntry.codex(item) else { return }
+            guard let item = params["item"] as? [String: Any], var entry = ChatEntry.codex(item) else { return }
+            entry.turnID = key
+            if entry.kind == .assistant {
+                entry.model = item["model"] as? String ?? currentModel
+                if let key { entry.tokens = counts[key] }
+            }
             if let index = entries.lastIndex(where: { $0.id == entry.id }) { entries[index] = entry }
             else { entries.append(entry) }
         case "item/agentMessage/delta", "item/commandExecution/outputDelta":
@@ -162,13 +198,18 @@ final class Conversation: ObservableObject {
             if let index = entries.lastIndex(where: { $0.id == id }) {
                 if entries[index].kind == .assistant || entries[index].text.count < 24000 { entries[index].text += delta }
             } else if method == "item/agentMessage/delta" {
-                entries.append(ChatEntry(id: id, kind: .assistant, text: delta))
+                entries.append(ChatEntry(id: id, kind: .assistant, text: delta, model: currentModel, turnID: key))
             }
         case "thread/tokenUsage/updated":
             guard let stats = params["tokenUsage"] as? [String: Any], let last = stats["last"] as? [String: Any],
                   let count = last["totalTokens"] as? Int else { return }
+            if let key, let output = last["outputTokens"] as? Int {
+                if started[key] != nil { counts[key] = output }
+                if let i = entries.lastIndex(where: { $0.turnID == key && $0.kind == .assistant }) { entries[i].tokens = output }
+            }
+            fraction = nil
             usage = count.formatted() + " tokens"
-            if let limit = stats["modelContextWindow"] as? Int, limit > 0 { usage += " · \(Int(Double(count) / Double(limit) * 100))% context" }
+            if let limit = stats["modelContextWindow"] as? Int, limit > 0 { fraction = min(1, max(0, Double(count) / Double(limit))); usage += " · \(Int(Double(count) / Double(limit) * 100))% context" }
         default: break
         }
     }
