@@ -50,6 +50,25 @@ final class InteractionTests: XCTestCase {
         XCTAssertEqual(finished, [true, false, false])
     }
 
+    @MainActor
+    func testActiveModelFollowsOnlyTheRootConversation() async {
+        let manager = CodexManager(), first = Conversation(), second = Conversation()
+        let id = UUID()
+        manager.register(tabID: id, threadID: "root")
+        manager.observe(first, tab: id)
+        func start(_ thread: String, _ model: String) {
+            manager.receive(["method": "turn/started", "params": ["threadId": thread, "turn": ["id": "a", "model": model]]], owner: id)
+        }
+        start("root", "chosen")
+        start("other", "unexpected")
+        XCTAssertEqual(first.currentModel, "chosen")
+        manager.detachFeed(first, tab: id)
+        manager.observe(second, tab: id)
+        XCTAssertEqual(second.currentModel, "chosen")
+        manager.close(id)
+        XCTAssertNil(second.currentModel)
+    }
+
     func testOldWorkspaceAndScopedPermissionRoundTrip() throws {
         let old = try JSONDecoder().decode(TabGroup.self, from: Data(#"{"tabs":[{"name":"Saved"}]}"#.utf8))
         XCTAssertEqual(old.tabs[0].effort, .automatic)
@@ -79,6 +98,10 @@ final class InteractionTests: XCTestCase {
         }
         XCTAssertEqual(search("@swift"), ["src/App.swift"])
         XCTAssertTrue(search("@src").contains("src"))
+        let alias = home.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: project)
+        XCTAssertEqual(CompletionItem.search(token: "@swift", root: alias, provider: .codex, home: home).map(\.title), ["src/App.swift"])
+        XCTAssertTrue(CompletionItem.search(token: "@", root: alias, provider: .codex, home: project).isEmpty)
         XCTAssertEqual(search("/audit"), ["/audit"])
         XCTAssertNil(CompletionItem.token("a@example.com"))
         XCTAssertNil(CompletionItem.token("@path "))

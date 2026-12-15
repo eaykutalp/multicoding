@@ -86,7 +86,7 @@ struct PendingBar: View {
     @State private var showing = false
     var body: some View {
         if let queue = store.queues[tab], !queue.items.isEmpty {
-            let automatic = queue.items.first?.scope.provider == .codex && !queue.paused
+            let automatic = queue.items.first?.scope.provider == .codex && !queue.paused && queue.items.first?.scope == store.scope(tab)
             HStack {
                 Button { showing.toggle() } label: {
                     Label("\(queue.items.count) queued", systemImage: "text.line.first.and.arrowtriangle.forward")

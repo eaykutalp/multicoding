@@ -156,7 +156,7 @@ struct ChatPane: View {
         } label: {
             HStack(spacing: 5) {
                 ProviderIcon(provider: provider).frame(width: 15, height: 15)
-                Text(model.isEmpty ? provider.label : model).lineLimit(1)
+                Text(model.isEmpty ? feed.currentModel ?? provider.label : model).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2)
             }.font(.callout.weight(.medium))
         }.popover(isPresented: $picking) {
@@ -205,7 +205,7 @@ struct ChatPane: View {
                             }
                         }
                     }
-                }
+                }.frame(height: 54)
             }
             TextField("Ask for changes or describe a task…", text: $draft, axis: .vertical)
                 .focused($typing).lineLimit(2...10).textFieldStyle(.plain).font(.system(size: 15)).disabled(sending)
@@ -282,7 +282,7 @@ struct ChatPane: View {
                                   effort: tab.effort, readOnly: tab.readOnly)
         if store.queues[tab.id]?.items.isEmpty != false { store.queues[tab.id] = MessageQueue() }
         store.queues[tab.id]?.add(item)
-        if target.provider != .codex || runtime.statusState != .working { store.pauseQueue(tab.id) }
+        if target.provider != .codex || runtime.statusState != .working || !runtime.agentConnected { store.pauseQueue(tab.id) }
         draft = ""; files = []
     }
 
@@ -390,7 +390,6 @@ struct ChatPane: View {
             do {
                 if provider == .codex {
                     guard let thread = tab.codexThreadID else { throw CodexError.disconnected }
-                    feed.currentModel = model.isEmpty ? nil : model
                     try await CodexManager.shared.send(text, files: urls, tab: tab.id, expected: thread, model: model, effort: tab.effort)
                 } else {
                     let sample = await Task.detached(priority: .userInitiated) { ProcessSample.capture() }.value

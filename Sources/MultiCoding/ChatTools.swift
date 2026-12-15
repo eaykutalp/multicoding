@@ -68,9 +68,12 @@ extension Store {
     }
 
     func advance(_ id: UUID, thread: String) {
+        guard queues[id]?.items.isEmpty == false else { return }
         guard let target = scope(id), target.provider == .codex, target.thread == thread,
+              queues[id]?.items.first?.scope == target,
               let state = runtime[id], state.agentConnected, !state.connecting, !state.exited,
-              state.statusState == .done, let message = queues[id]?.take(for: target) else { return }
+              state.statusState == .done else { pauseQueue(id); return }
+        guard let message = queues[id]?.take(for: target) else { return }
         Task { @MainActor in
             do {
                 guard scope(id) == target, queues[id]?.sending == message.id, queues[id]?.paused == false,
@@ -126,7 +129,8 @@ struct CompletionItem: Identifiable, Equatable {
                     }
                 }
             }
-        } else if let root, root.path != "/", root.standardizedFileURL != home.standardizedFileURL,
+        } else if let root = root?.resolvingSymlinksInPath().standardizedFileURL,
+                  root.path != "/", root.path != home.resolvingSymlinksInPath().standardizedFileURL.path,
                   let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                     options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
             let ignored = Set(["node_modules", "vendor", "DerivedData", "build", "dist", "target", "__pycache__"])
@@ -136,7 +140,9 @@ struct CompletionItem: Identifiable, Equatable {
                 if Task.isCancelled || scanned > 30000 { break }
                 if ignored.contains(url.lastPathComponent) { walker.skipDescendants(); continue }
                 guard let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]), info.isSymbolicLink != true else { continue }
-                let relative = url.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
+                // macOS may report /private/var for a root chosen via /var. The
+                // enumerator depth stays relative to the selected directory.
+                let relative = url.pathComponents.suffix(walker.level).joined(separator: "/")
                 guard query.isEmpty || relative.localizedCaseInsensitiveContains(query) else { continue }
                 result.append(Self(title: relative, symbol: info.isDirectory == true ? "folder" : "doc", insertion: "@" + TermView.shellEscaped([URL(fileURLWithPath: url.path)])))
                 if result.count >= 80 { break }

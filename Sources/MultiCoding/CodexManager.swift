@@ -72,7 +72,16 @@ final class CodexManager: ObservableObject {
     private var observers: [UUID: Conversation] = [:]
     var onPrompt: ((UUID, String) -> Void)?
 
-    func observe(_ feed: Conversation, tab: UUID) { observers[tab] = feed }
+    private var activeModels: [UUID: String] = [:]
+    func observe(_ feed: Conversation, tab: UUID) {
+        observers[tab] = feed
+        feed.currentModel = activeModels[tab]
+    }
+
+    private func setModel(_ model: String?, tab: UUID) {
+        activeModels[tab] = model
+        observers[tab]?.currentModel = model
+    }
     func detachFeed(_ feed: Conversation, tab: UUID) {
         if observers[tab] === feed { observers[tab] = nil }
     }
@@ -137,10 +146,22 @@ final class CodexManager: ObservableObject {
         var params: [String: Any] = ["threadId": expected, "input": input]
         if !model.isEmpty { params["model"] = model }
         if effort != .automatic { params["effort"] = effort.rawValue }
-        let reply = try await connection.request("turn/start", params: params)
-        if let turn = reply["turn"] as? [String: Any], let id = turn["id"] as? String,
-           connections[tab] === connection, threads[tab] == expected, completedTurns[expected] != id,
-           turns[expected] == nil {
+        let previousModel = activeModels[tab]
+        if !model.isEmpty { setModel(model, tab: tab) }
+        let reply: [String: Any]
+        do {
+            reply = try await connection.request("turn/start", params: params)
+        } catch {
+            if connections[tab] === connection, threads[tab] == expected, connection.isReady {
+                setModel(previousModel, tab: tab)
+            }
+            throw error
+        }
+        guard connections[tab] === connection, threads[tab] == expected,
+              let turn = reply["turn"] as? [String: Any], let id = turn["id"] as? String else {
+            throw CodexError.server("Delivery unconfirmed. Check chat history before sending again.")
+        }
+        if completedTurns[expected] != id, turns[expected] == nil {
             observedTurns[expected] = id
             turns[expected] = id
             publish(expected, CodexStatus(state: .working))
@@ -200,6 +221,7 @@ final class CodexManager: ObservableObject {
         }
         try Task.checkCancellation()
         register(tabID: tabID, threadID: id)
+        setModel(response["model"] as? String ?? model, tab: tabID)
         // Seed the active turn from the resumed thread as well as live notifications;
         // without this, Stop has no turn ID when the turn began before MultiCoding attached.
         if let history = thread["turns"] as? [[String: Any]],
@@ -368,6 +390,7 @@ final class CodexManager: ObservableObject {
     }
 
     private func clearActivity(_ tabID: UUID) {
+        setModel(nil, tab: tabID)
         let ids = Set((threads[tabID].map { [$0] } ?? []) + (agents[tabID] ?? []).map(\.id))
         answering = answering.filter { !ids.contains($0.threadID) }
         for id in ids {
@@ -490,6 +513,9 @@ final class CodexManager: ObservableObject {
         let thread = params["threadId"] as? String
         if let thread, threads[owner] != thread, agentOwners[thread] != owner { return }
         if let thread, threads[owner] == thread {
+            if method == "turn/started", let turn = params["turn"] as? [String: Any], let model = turn["model"] as? String {
+                setModel(model, tab: owner)
+            }
             observers[owner]?.event(method, params)
             if method == "item/completed", let item = params["item"] as? [String: Any],
                let entry = ChatEntry.codex(item), entry.kind == .user { onPrompt?(owner, entry.text) }

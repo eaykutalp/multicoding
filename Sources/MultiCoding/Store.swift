@@ -687,10 +687,13 @@ final class Store: ObservableObject {
             if tab.readOnly { return launch + " --mode plan" }
             return Self.withPermissionBypass(launch, provider: .gemini, enabled: group.skipAgentPermissionPrompts)
         }
-        if tab.resolvedProvider(in: group) == .codex, raw == "codex",
-           let threadID = tab.codexThreadID {
-            let bypass = group.skipAgentPermissionPrompts ? "--dangerously-bypass-approvals-and-sandbox " : ""
-            return "codex \(bypass)resume \(Git.quote(threadID))"
+        if tab.resolvedProvider(in: group) == .codex, raw == "codex" {
+            let resume = tab.codexThreadID.map { " resume " + Git.quote($0) } ?? ""
+            if tab.readOnly { return "codex --sandbox read-only --ask-for-approval never" + resume }
+            if tab.codexThreadID != nil {
+                let bypass = group.skipAgentPermissionPrompts ? " --dangerously-bypass-approvals-and-sandbox" : ""
+                return "codex" + bypass + resume
+            }
         }
         guard tab.resolvedProvider(in: group) == .claude else { return raw }
         let session = tab.claudeSessionID.uuidString.lowercased()
@@ -1056,6 +1059,7 @@ final class Store: ObservableObject {
 
     func moveTab(_ id: UUID, toGroup groupID: UUID) {
         guard let loc = location(of: id), let gi = groups.firstIndex(where: { $0.id == groupID }), groups[loc.group].id != groupID else { return }
+        pauseQueue(id)
         let tab = groups[loc.group].tabs.remove(at: loc.tab)
         groups[gi].tabs.append(tab)
         groups[gi].isCollapsed = false
@@ -1123,6 +1127,7 @@ final class Store: ObservableObject {
                 groups[gi].tabs.remove(at: loc.tab)
                 groups[gi].tabs.insert(tab, at: min(position, groups[gi].tabs.count))
             } else {
+                pauseQueue(tab.id)
                 groups[loc.group].tabs.remove(at: loc.tab)
                 groups[gi].tabs.insert(tab, at: min(position, groups[gi].tabs.count))
                 groups[gi].isCollapsed = false

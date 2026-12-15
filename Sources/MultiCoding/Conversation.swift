@@ -176,7 +176,7 @@ final class Conversation: ObservableObject {
     @Published var fraction: Double?
     private var started: [String: Date] = [:]
     private var counts: [String: Int] = [:]
-    var currentModel: String?
+    @Published var currentModel: String?
     @Published var issue: String?
     @Published var cursor: String?
     @Published var loading = false
@@ -224,7 +224,7 @@ final class Conversation: ObservableObject {
             }
             fraction = nil
             usage = count.formatted() + " tokens"
-            if let limit = stats["modelContextWindow"] as? Int, limit > 0 { fraction = min(1, max(0, Double(count) / Double(limit))); usage += " · \(Int(Double(count) / Double(limit) * 100))% context" }
+            if let limit = stats["modelContextWindow"] as? Int, limit > 0 { fraction = min(1, max(0, Double(count) / Double(limit))); usage += " · \(Int((fraction ?? 0) * 100))% context" }
         default: break
         }
     }
