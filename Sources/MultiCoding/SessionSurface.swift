@@ -7,13 +7,12 @@ Run the relevant tests and summarize any failures.
 """
 
 enum SessionLayout: String, CaseIterable, Identifiable {
-    case chat = "Chat View", terminal = "Terminal View", split = "Split View"
+    case chat = "Chat View", terminal = "Terminal View"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right"
         case .terminal: return "terminal"
-        case .split: return "rectangle.split.2x1"
         }
     }
 }
@@ -76,11 +75,6 @@ struct SessionSurface: View {
                         TerminalHost(termView: terminal, theme: theme, focus: false)
                             .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
                         chat
-                    }
-                case .split:
-                    HSplitView {
-                        chat.frame(minWidth: 220)
-                        TerminalHost(termView: terminal, theme: theme, focus: false).frame(minWidth: 140)
                     }
                 }
             }

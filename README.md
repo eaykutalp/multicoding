@@ -8,7 +8,7 @@ MultiCoding gives each project a sidebar of terminal sessions. See which agents 
 
 ## Workspace
 
-Open Settings → Conversation layout and choose Chat View, Terminal View, Split View or Remember Last View. The view switcher keeps the same running session. Shells and custom commands always show their terminal.
+Open Settings → Conversation layout and choose Chat View, Terminal View or Remember Last View. The view switcher keeps the same running session. Shells and custom commands always show their terminal.
 
 - Pick a project for pinned, active, recent and archived sessions. All Projects keeps drag-and-drop organization. The bell lists requests across projects.
 - Use ⇧⌘G for the live grid. Select a tile heading to return to one session. Resource figures cover terminal child processes, excluding the separate Codex management server.

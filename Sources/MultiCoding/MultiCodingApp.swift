@@ -8,6 +8,9 @@ struct MultiCodingApp: App {
 
     init() {
         Prefs.importReleaseSettingsIfBeta()
+        for key in ["defaultLayout", "lastLayout"] where UserDefaults.standard.string(forKey: key) == "Split View" {
+            UserDefaults.standard.set(SessionLayout.chat.rawValue, forKey: key)
+        }
     }
 
     var body: some Scene {
