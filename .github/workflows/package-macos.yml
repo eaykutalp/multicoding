@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   package:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 25
@@ -18,11 +18,11 @@ jobs:
           persist-credentials: false
       - name: Package and verify the standard app
         run: |
-          zsh build.sh --dist --no-notarize
+          MULTICODING_BUILD_ARCH=arm64 zsh build.sh --dist --no-notarize
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/MultiCoding.app/Contents/Info.plist)" = com.emreaykutalp.multicoding
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/MultiCoding.app/Contents/Info.plist)" = 0.9.3
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' build/MultiCoding.app/Contents/Info.plist)" = 24
-          test "$(uname -m)" = arm64
+          test "$(lipo -archs build/MultiCoding.app/Contents/MacOS/MultiCoding)" = arm64
           codesign --verify --deep --strict build/MultiCoding.app
           hdiutil verify build/MultiCoding-*.dmg
           unzip -tq build/MultiCoding-*.zip
@@ -39,7 +39,7 @@ jobs:
             build/SHA256SUMS.txt
   verify-0-9-3:
     if: github.event_name == 'push' && github.event.before == '752b86cddddbfe5163a12492824d0781db1a2269'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 25

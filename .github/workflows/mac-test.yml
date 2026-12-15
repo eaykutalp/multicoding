@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     # Cover the older system on PRs, then the current macOS image on main.
-    runs-on: ${{ github.event_name == 'pull_request' && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 28
     steps:
       - uses: actions/checkout@v6
@@ -21,6 +21,13 @@ jobs:
       - run: swift --version && swift test
         env:
           SHELL: /bin/zsh
+      - name: Verify the Apple Silicon distribution on release changes
+        if: github.event_name == 'pull_request' && github.head_ref == 'codex/project-session-order'
+        run: |
+          MULTICODING_BUILD_ARCH=arm64 zsh build.sh --dist --no-notarize
+          test "$(lipo -archs build/MultiCoding.app/Contents/MacOS/MultiCoding)" = arm64
+          hdiutil verify build/MultiCoding-*.dmg
+          unzip -tq build/MultiCoding-*.zip
       - name: Build isolated beta
         if: github.event_name == 'push' && github.ref == 'refs/heads/codex/workspace-interactions'
         run: zsh build.sh --beta --dist --no-notarize
