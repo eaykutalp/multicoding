@@ -189,7 +189,7 @@ struct ChatPane: View {
             }
             TextField("Ask for changes or describe a task…", text: $draft, axis: .vertical)
                 .focused($typing).lineLimit(2...10).textFieldStyle(.plain).font(.system(size: 15)).disabled(sending)
-                .onKeyPress(.return) { press in
+                .onKeyPress(keys: [.return], phases: .down) { press in
                     if press.modifiers.contains(.shift) { return .ignored }
                     if canSend { submit() }
                     return .handled
